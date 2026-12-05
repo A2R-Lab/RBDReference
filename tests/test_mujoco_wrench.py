@@ -424,3 +424,106 @@ def test_floating_base_against_mujoco_with_separate_fixed_links():
     assert np.abs(ours(mw.WorldWrenchView(ref, xfrc)) - forced).max() > 1.0
     with pytest.raises(ValueError, match="point"):
         mw.xfrc_to_link_wrench(ref, q, xfrc, point=point[:, :2])
+
+
+@pytest.fixture(scope="module")
+def go2_free():
+    """Floating go2 in MuJoCo (fixed links kept separate) and the matching
+    reference, at a state inside MuJoCo's joint limits with every joint moving."""
+    import re
+    from types import SimpleNamespace
+    from RBDReference.equivalents import mujoco_convention as mc
+
+    path = URDF.parent / "go2.urdf"
+    text = re.sub(r"<(visual|collision)>.*?</\1>", "", path.read_text(), flags=re.S)
+    spec = mujoco.MjSpec.from_string(text)
+    spec.compiler.fusestatic = False
+    spec.body("base").add_freejoint()
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    ref = mw.mujoco_reference(URDFParser().parse(str(path), floating_base=True))
+    NB, nv = ref.robot.get_num_bodies(), ref.robot.get_num_vel()
+    names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in range(model.nbody)]
+    point = model.body_ipos[[names.index(n) for n in mw.project_body_names(ref)]]
+    rng = np.random.default_rng(3)
+    lo, hi = model.jnt_range[1:, 0], model.jnt_range[1:, 1]
+    q = np.concatenate([rng.uniform(-0.5, 0.5, 3), rng.normal(size=4), lo + (hi - lo) * rng.uniform(0.3, 0.7, nv - 6)])
+    q[3:7] /= np.linalg.norm(q[3:7])
+    qd = rng.uniform(0.5, 1.5, nv) * rng.choice([-1, 1], nv)
+    u_mj = rng.uniform(-1, 1, nv)
+    xfrc = rng.uniform(-3, 3, (NB, 6))
+    raw = mw.xfrc_to_mujoco(ref, names, xfrc)
+    R = mc.base_rotation(q)
+    qvel = mc.v_pin_to_mjx(qd, R)
+
+    def accel(qpos, v):
+        data.qpos[:] = qpos
+        data.qvel[:] = v
+        data.qfrc_applied[:] = u_mj
+        data.xfrc_applied[:] = raw
+        mujoco.mj_forward(model, data)
+        assert data.nefc == 0
+        return data.qacc.copy()
+
+    def gradient_in_mujoco_coordinates(q_at):
+        """World-fixed first-order gradient at ``q_at`` with MuJoCo's velocity and
+        applied force held fixed, transformed to MuJoCo's coordinates."""
+        R_at = mc.base_rotation(q_at)
+        qd_at, u_at = mc.v_mjx_to_pin(qvel, R_at), mc.force_mjx_to_pin(u_mj, R_at)
+        view = mw.WorldWrenchView(ref, xfrc, point=point)
+        gq, gv = view.forward_dynamics_gradient(q_at, qd_at, u_at)
+        a = np.asarray(view.forward_dynamics(q_at, qd_at, u_at))
+        return mc.fd_gradient_pin_to_mjx(np.asarray(gq), np.asarray(gv), np.asarray(ref.minv(q_at)), a, qd_at, u_at, R_at)
+
+    return SimpleNamespace(**locals())
+
+
+def test_floating_gradient_in_mujoco_coordinates(go2_free):
+    """The existing pin-to-MuJoCo gradient transform applies unchanged to the
+    world-fixed gradient: MuJoCo central differences in its own tangent."""
+    g = go2_free
+    nv, h = g.nv, 1e-6
+    qpos = g.mc.q_pin_to_mjx(g.q)
+    want_q, want_v = np.zeros((nv, nv)), np.zeros((nv, nv))
+    for k in range(nv):
+        e = np.zeros(nv)
+        e[k] = h
+        plus, minus = qpos.copy(), qpos.copy()
+        mujoco.mj_integratePos(g.model, plus, e, 1.0)
+        mujoco.mj_integratePos(g.model, minus, -e, 1.0)
+        want_q[:, k] = (g.accel(plus, g.qvel) - g.accel(minus, g.qvel)) / (2 * h)
+        want_v[:, k] = (g.accel(qpos, g.qvel + e) - g.accel(qpos, g.qvel - e)) / (2 * h)
+    got_q, got_v = g.gradient_in_mujoco_coordinates(g.q)
+    np.testing.assert_allclose(got_q, want_q, rtol=0, atol=1e-6 * np.abs(want_q).max())
+    np.testing.assert_allclose(got_v, want_v, rtol=0, atol=1e-6 * np.abs(want_v).max())
+    # Negative control: the link-constant gradient at the converted wrench.
+    u = g.mc.force_mjx_to_pin(g.u_mj, g.R)
+    f = mw.xfrc_to_link_wrench(g.ref, g.q, g.xfrc, point=g.point)
+    lq, lv = g.ref.forward_dynamics_gradient(g.q, g.qd, u, f_ext=f)
+    a = np.asarray(g.ref.forward_dynamics(g.q, g.qd, u, f_ext=f))
+    link_q, _ = g.mc.fd_gradient_pin_to_mjx(np.asarray(lq), np.asarray(lv), np.asarray(g.ref.minv(g.q)), a, g.qd, u, g.R)
+    assert np.abs(link_q - want_q).max() > 0.1 * np.abs(want_q).max()
+
+
+def test_floating_second_order_in_mujoco_coordinates(go2_free):
+    """Second order composes the same way: differences of the gradient checked
+    above, along MuJoCo's retraction, against the transformed world-fixed blocks."""
+    g = go2_free
+    nv, h, layout = g.nv, 1e-6, g.mc.FloatingRootLayout()
+    want = np.zeros((nv, 2 * nv, nv))
+    for k in range(nv):
+        e = np.zeros(nv)
+        e[k] = h
+        plus = np.hstack(g.gradient_in_mujoco_coordinates(g.mc.mjx_retract(g.q, e, g.ref, layout)))
+        minus = np.hstack(g.gradient_in_mujoco_coordinates(g.mc.mjx_retract(g.q, -e, g.ref, layout)))
+        want[:, :, k] = (plus - minus) / (2 * h)
+    u = g.mc.force_mjx_to_pin(g.u_mj, g.R)
+    view = mw.WorldWrenchView(g.ref, g.xfrc, point=g.point)
+    gq, gv = view.forward_dynamics_gradient(g.q, g.qd, u)
+    a = np.asarray(view.forward_dynamics(g.q, g.qd, u))
+    qq, vq, _, _ = g.mc.second_order_fd_pin_to_mjx(
+        view.fdsva_so(g.q, g.qd, u), np.asarray(gq), np.asarray(gv), np.asarray(g.ref.minv(g.q)), a, g.qd, u, g.R)
+    tol = 1e-7 * np.abs(want).max()
+    np.testing.assert_allclose(qq, want[:, :nv, :], rtol=0, atol=tol)
+    np.testing.assert_allclose(vq, want[:, nv:, :], rtol=0, atol=tol)
+    assert np.abs(qq.transpose(0, 2, 1) - want[:, :nv, :]).max() > 0.1 * np.abs(want).max()
