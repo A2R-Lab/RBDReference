@@ -53,6 +53,7 @@ def _snap_urdf_rpy_to_pi_grid(urdf_text: str) -> str:
             changed = True
     return str(soup) if changed else urdf_text
 
+from .._forces import _coerce_f_ext
 from .conventions import (
     ConventionMismatch,
     MimicInfo,
@@ -332,26 +333,16 @@ class PinocchioModelAdapter:
         body's LOCAL frame, ordered [angular(n); linear(f)] -- the SAME layout
         the project subtracts as `f[:, i] -= f_ext[i]`. The returned
         `std::vector<Force>` is indexed by pinocchio joint id (entry 0 is the
-        universe joint, always zero) and is the NEGATED force, because
-        pinocchio's `rnea(..., fext)` / `aba(..., fext)` / `computeRNEADerivatives
-        (..., fext)` ADD `fext` to the joint force (`f_i -= fext_i` in their
-        ID convention is expressed by passing the force with pinocchio's sign),
-        whereas the project SUBTRACTS f_ext. Concretely pinocchio computes
-        `tau = RNEA - J^T fext`, i.e. it subtracts the *applied* external
-        wrench; to make project `f -= f_ext` match, we pass `fext_pin = f_ext`
-        directly (pinocchio's Force is [linear; angular], so we also reorder
-        the 6-vector from the project's [angular; linear]).
-
-        Returns None when f_ext is empty (caller uses the no-fext pin entry so
-        the no-fext path stays byte-identical).
+        universe joint, always zero). The applied force has the same sign in
+        both conventions. Pinocchio takes linear components before angular.
         """
         import pinocchio as pin
 
         if f_ext is None:
             return None
-        f_ext = list(f_ext)
-        if len(f_ext) == 0:
-            return None
+        prefix = self._floating_prefix_v()
+        names = self.scalar_joint_names
+        f_ext = _coerce_f_ext(f_ext, len(names) + int(bool(prefix)))
 
         njoints = int(self.model.njoints)
         forces = pin.StdVec_Force()
@@ -366,14 +357,7 @@ class PinocchioModelAdapter:
         # `project_scalar_joint_names` list used here before 2026-10-20 shifted
         # every body after a mid-chain mimic joint onto its neighbour's wrench on
         # h1_2 and dropped the mimic bodies' wrenches on every mimic robot.
-        prefix = self._floating_prefix_v()
-        names = self.scalar_joint_names
         for body_id, fe in enumerate(f_ext):
-            if fe is None:
-                continue
-            fe = np.asarray(fe, dtype=np.float64).reshape(-1)
-            if fe.shape[0] != 6:
-                continue
             # Project layout: [angular(n) x3; linear(f) x3].
             # pinocchio Force ctor takes (linear, angular).
             angular = fe[0:3]

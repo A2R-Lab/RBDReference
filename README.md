@@ -48,11 +48,15 @@ quaternion is not a neutral configuration.
 | Algorithm | Signature |
 |---|---|
 | Inverse dynamics (RNEA / Recursive Newton-Euler Algorithm) | `(c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, GRAVITY=-9.81)` |
-| ABA (forward dynamics, articulated body) | `qdd = rbd.aba(q, qd, tau, f_ext=[], GRAVITY=-9.81)` |
+| ABA (forward dynamics, articulated body) | `qdd = rbd.aba(q, qd, tau, f_ext=None, GRAVITY=-9.81)` |
 | CRBA (composite-rigid-body mass matrix) | `M = rbd.crba(q)` |
 | Minv (direct mass-matrix inverse) | `Minv = rbd.minv(q, output_dense=True)` |
 | Forward dynamics (Minv·(τ−c)) | `qdd = rbd.forward_dynamics(q, qd, u, f_ext=None)` |
 | Apply external forces (local-frame subtract) | `f_out = rbd.apply_external_forces(f_in, f_ext)` |
+
+For one evaluation, pass `None`, a body-major `(NB, 6)` array, or its flat
+`6*NB` representation. Each row is torque followed by force at the link
+origin, expressed in that link’s frame.
 
 ### Gradients
 
@@ -150,11 +154,14 @@ benchmark results and their stated hardware and timing boundaries.
 ### Per-pass helpers
 
 Many algorithms also expose their internal passes (e.g. `inverse_dynamics_fpass`,
-`inverse_dynamics_bpass`, `minv_bpass`, `minv_fpass`,
+`inverse_dynamics_bpass`,
 `inverse_dynamics_gradient_fpass_dq` / `_dqd`,
 `inverse_dynamics_gradient_bpass_dq` / `_dqd`) for unit-testing accelerator port pieces
 independently. See `RBDReference.py` and the `_plant.py`, `_centroidal.py`,
 `_energy.py`, and `_regressor.py` mixins for full signatures and returns.
+
+Use `minv(q)` for the inverse inertia matrix. It selects the reduced-mass
+calculation for mimic joints.
 
 ## Joint-type support
 

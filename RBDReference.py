@@ -3,6 +3,7 @@ import copy
 import sympy as sp
 
 from ._plant import _PlantMixin
+from ._forces import _coerce_f_ext
 from ._energy import _EnergyMixin
 from ._centroidal import _CentroidalMixin
 from ._regressor import _RegressorMixin
@@ -2649,26 +2650,17 @@ class RBDReference(
         f_in : numpy.ndarray
             (6, NB) per-body spatial forces to be corrected in place.
         f_ext : sequence
-            Per-body external spatial forces (each a length-6 local-frame
-            vector). An empty `f_ext` is a no-op (byte-identical no-fext path).
+            Body-major (NB, 6) or flat length 6*NB. None applies no load.
 
         Returns
         -------
         numpy.ndarray
-            The corrected `(6, NB)` force array.
+            The corrected (6, NB) force array.
         """
-        f_out = f_in
-        if f_ext is None or len(f_ext) == 0:
-            return f_out
-        NB = self.robot.get_num_bodies()
-        for curr_id in range(NB):
-            fe = f_ext[curr_id]
-            if fe is None:
-                continue
-            fe = np.asarray(fe, dtype=np.float64).reshape(-1)
-            if fe.shape[0] == 6:
-                f_out[:, curr_id] -= fe
-        return f_out
+        forces = _coerce_f_ext(f_ext, self.robot.get_num_bodies())
+        if forces is not None:
+            f_in -= forces.T
+        return f_in
 
     def _mimic_multiplier(self, jid):
         """Return the URDF mimic multiplier for `jid` (1.0 for non-mimic).
@@ -3231,7 +3223,7 @@ class RBDReference(
                 return True
         return False
 
-    def minv_bpass(self, q):
+    def _minv_bpass(self, q):
         """Backward pass for the Articulated-Body Algorithm to compute inverse inertia.
 
         Parameters
@@ -3334,7 +3326,7 @@ class RBDReference(
                 result.append(vs)
         return result
 
-    def minv_fpass(self, q, Minv, F, U, Dinv):
+    def _minv_fpass(self, q, Minv, F, U, Dinv):
         """Forward pass for the Articulated-Body Algorithm to compute inverse inertia.
 
         Parameters
@@ -3420,10 +3412,10 @@ class RBDReference(
             return Minv
         # based on https://www.researchgate.net/publication/343098270_Analytical_Inverse_of_the_Joint_Space_Inertia_Matrix
         # backward pass
-        (Minv, F, U, Dinv) = self.minv_bpass(q)
+        (Minv, F, U, Dinv) = self._minv_bpass(q)
 
         # forward pass
-        Minv = self.minv_fpass(q, Minv, F, U, Dinv)
+        Minv = self._minv_fpass(q, Minv, F, U, Dinv)
 
         # fill in full matrix (currently only upper triangular)
         if output_dense:
@@ -3436,27 +3428,7 @@ class RBDReference(
         return Minv
     
 
-    def crm(self,v):
-        """Spatial velocity cross product operator.
-
-        Parameters
-        ----------
-        v : numpy.ndarray
-            6D spatial velocity vector.
-
-        Returns
-        -------
-        v_cross : numpy.ndarray
-            6x6 cross product matrix.
-        """
-        if len(v) == 6:
-            vcross = np.array([0, -v[3], v[2], 0,0,0], [v[3], 0, -v[1], 0,0,0], [-v[2], v[1], 0, 0,0,0], [0, -v[6], v[5], 0,-v[3],v[2]], [v[6], 0, -v[4], v[3],0,-v[1]], [-v[5], v[4], 0, -v[2],v[1],0])
-        else:
-            vcross = np.array([0, 0, 0], [v[3], 0, -v[1]], [-v[2], v[1], 0])
-        return vcross
-
-
-    def aba(self, q, qd, tau, f_ext=[], GRAVITY = -9.81):
+    def aba(self, q, qd, tau, f_ext=None, GRAVITY = -9.81):
         """Compute forward dynamics using the Articulated-Body Algorithm.
 
         Parameters
