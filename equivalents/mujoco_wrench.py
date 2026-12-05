@@ -225,3 +225,63 @@ def fdsva_so(ref, q, qd, u, xfrc, *, gravity=-9.81):
         np.asarray(ref.minv(q)),
         idsva_so(ref, q, qd, qdd, xfrc, gravity=gravity),
         forward_dynamics_gradient(ref, q, qd, u, xfrc, gravity=gravity))
+
+
+class WorldWrenchView:
+    """The reference with one ``xfrc`` applied and held fixed in the world.
+
+    Every method of the wrapped reference is available. The dynamics entry
+    points below convert the wrench at the configuration they are evaluated at
+    and add the derivative of that conversion, so composed methods that call
+    them (``integrator``, ``integrator_gradient``, ``plant_step`` and its
+    derivatives) see a world-fixed load at every stage. The methods here take
+    ``gravity`` only; passing ``f_ext`` as well is an error.
+    """
+
+    def __init__(self, ref, xfrc):
+        self._ref = ref
+        self._xfrc = _as_rows(xfrc, ref.robot.get_num_bodies(), "xfrc")
+
+    def __getattr__(self, name):
+        attr = getattr(self._ref, name)
+        func = getattr(attr, "__func__", None)
+        if func is not None and getattr(attr, "__self__", None) is self._ref:
+            return func.__get__(self, type(self))     # rebind so internal calls reach the overrides
+        return attr
+
+    @staticmethod
+    def _no_link_wrench(f_ext):
+        if f_ext is not None:
+            raise ValueError("WorldWrenchView already applies a world-fixed wrench; f_ext must be None")
+
+    def _link(self, q):
+        return xfrc_to_link_wrench(self._ref, q, self._xfrc)
+
+    def inverse_dynamics(self, q, qd, qdd=None, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return self._ref.inverse_dynamics(q, qd, qdd, gravity=gravity, f_ext=self._link(q))
+
+    def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return self._ref.forward_dynamics(q, qd, u, gravity=gravity, f_ext=self._link(q))
+
+    def aba(self, q, qd, tau, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return self._ref.aba(q, qd, tau, gravity=gravity, f_ext=self._link(q))
+
+    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        qdd = np.zeros(self._ref.robot.get_num_vel()) if qdd is None else qdd
+        return np.hstack(inverse_dynamics_gradient(self._ref, q, qd, qdd, self._xfrc, gravity=gravity))
+
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return forward_dynamics_gradient(self._ref, q, qd, u, self._xfrc, gravity=gravity)
+
+    def idsva_so(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return idsva_so(self._ref, q, qd, qdd, self._xfrc, gravity=gravity)
+
+    def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return fdsva_so(self._ref, q, qd, u, self._xfrc, gravity=gravity)

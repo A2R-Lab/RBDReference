@@ -281,3 +281,63 @@ def test_world_force_second_order_forward_dynamics(asset, floating):
     np.testing.assert_array_equal(uq, link[3])
     if floating:
         assert np.abs(qq.transpose(0, 2, 1) - want[:, :nv, :]).max() > 0.1 * np.abs(want).max()
+
+
+def _fixed(asset, seed=8):
+    ref = RBDReference(URDFParser().parse(str(URDF.parent / asset), floating_base=False))
+    rng = np.random.default_rng(seed)
+    nv, NB = ref.robot.get_num_vel(), ref.robot.get_num_bodies()
+    q, qd, u = (rng.uniform(-1, 1, nv) for _ in range(3))
+    return ref, q, qd, u, rng.uniform(-3, 3, (NB, 6))
+
+
+@pytest.mark.parametrize("asset", ["signed_axis_arm.urdf", "fr3.urdf"])
+@pytest.mark.parametrize("kind", ["euler", "semi_implicit_euler", "constant_acceleration",
+                                  "midpoint", "trapezoidal", "rk4"])
+def test_view_integrator_gradient_under_a_world_force(asset, kind):
+    gravity, dt = -3.7, 0.02
+    ref, q, qd, u, xfrc = _fixed(asset)
+    nv = q.size
+    view = mw.WorldWrenchView(ref, xfrc)
+    np.testing.assert_array_equal(
+        view.integrator(q, qd, u, dt, kind, gravity=gravity),
+        mw.integrator(ref, q, qd, u, dt, kind, gravity=gravity, wrench=xfrc))
+
+    def step(x):
+        return mw.integrator(ref, x[:nv], x[nv:2 * nv], x[2 * nv:], dt, kind, gravity=gravity, wrench=xfrc)
+
+    want = _central(step, np.concatenate([q, qd, u]))
+    got = np.asarray(view.integrator_gradient(q, qd, u, dt, kind, gravity=gravity))
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-7)
+    link = np.asarray(ref.integrator_gradient(q, qd, u, dt, kind, gravity=gravity,
+                                              f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    assert np.abs(link - want).max() > 1.0
+
+
+@pytest.mark.parametrize("kind", ["euler", "semi_implicit_euler"])
+def test_view_step_hessian_under_a_world_force(kind):
+    gravity, dt = -3.7, 0.02
+    ref, q, qd, u, xfrc = _fixed("signed_axis_arm.urdf")
+    nv = q.size
+    view = mw.WorldWrenchView(ref, xfrc)
+
+    def grad(x):
+        return np.asarray(view.plant_step_gradient(x[:nv], x[nv:2 * nv], x[2 * nv:], dt, kind, gravity=gravity))
+
+    x0 = np.concatenate([q, qd, u])
+    np.testing.assert_array_equal(grad(x0), np.asarray(view.integrator_gradient(q, qd, u, dt, kind, gravity=gravity)))
+    want = _central(grad, x0)
+    got = np.asarray(view.plant_step_hessian(q, qd, u, dt, kind, gravity=gravity))
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-6 * max(1.0, np.abs(want).max()))
+    link = np.asarray(ref.plant_step_hessian(q, qd, u, dt, kind, gravity=gravity,
+                                             f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    assert np.abs(link - want).max() > 1e-2 * np.abs(want).max()
+
+
+def test_view_refuses_a_second_wrench():
+    ref, q, qd, u, xfrc = _fixed("signed_axis_arm.urdf")
+    view = mw.WorldWrenchView(ref, xfrc)
+    with pytest.raises(ValueError):
+        view.forward_dynamics(q, qd, u, f_ext=xfrc)
+    with pytest.raises(ValueError):
+        view.integrator(q, qd, u, 0.01, "rk4", f_ext=xfrc)
