@@ -167,3 +167,42 @@ def forward_dynamics_gradient(ref, q, qd, u, xfrc):
     JT = np.asarray(ref.f_ext_jacobian_transpose(q))
     df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
     return np.asarray(dq) + np.asarray(ref.minv(q)) @ (JT @ df), np.asarray(dqd)
+
+
+def link_wrench_d2q(ref, q, xfrc):
+    """Second derivative of :func:`xfrc_to_link_wrench`: ``(NB, 6, nv, nv)``,
+    entry ``[i, :, k, m] = d/dq_m (d f_i / dq_k)``. Fixed base only for now."""
+    if ref.robot.floating_base:
+        raise NotImplementedError("link_wrench_d2q: floating base pending")
+    NB = ref.robot.get_num_bodies()
+    nv = ref.robot.get_num_vel()
+    xfrc = _as_rows(xfrc, NB, "xfrc")
+    R, c = _link_frames(ref, q)
+    JT = np.asarray(ref.f_ext_jacobian_transpose(q), dtype=np.float64)
+    dJT = np.asarray(ref.f_ext_jacobian_transpose_dq(q), dtype=np.float64)
+    out = np.zeros((NB, 6, nv, nv))
+    for i in range(NB):
+        f_l = R[i].T @ xfrc[i, :3]
+        t_l = R[i].T @ xfrc[i, 3:]
+        W = JT[:, 6 * i:6 * i + 3]
+        dW = dJT[:, 6 * i:6 * i + 3, :]     # [k, :, m] = d w_ik / dq_m
+        for k in range(nv):
+            for m in range(nv):
+                d2f = -np.cross(dW[k, :, m], f_l) + np.cross(W[k], np.cross(W[m], f_l))
+                d2t = -np.cross(dW[k, :, m], t_l) + np.cross(W[k], np.cross(W[m], t_l))
+                out[i, :3, k, m] = d2t + np.cross(c[i], d2f)
+                out[i, 3:, k, m] = d2f
+    return out
+
+
+def inverse_dynamics_hessian_correction(ref, q, xfrc):
+    """What a world-fixed ``xfrc`` adds to ``d2tau/dq2`` beyond the link-constant
+    second derivative evaluated at the converted wrench: ``(nv, nv, nv)`` with
+    the two ``q`` axes last. The other second-order blocks do not change."""
+    nv = ref.robot.get_num_vel()
+    P = np.asarray(ref.f_ext_jacobian_transpose(q))
+    dP = np.asarray(ref.f_ext_jacobian_transpose_dq(q))
+    df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
+    d2f = link_wrench_d2q(ref, q, xfrc).reshape(-1, nv, nv)
+    cross = np.einsum('ick,cm->ikm', dP, df)
+    return -(cross + cross.transpose(0, 2, 1) + np.einsum('ic,ckm->ikm', P, d2f))

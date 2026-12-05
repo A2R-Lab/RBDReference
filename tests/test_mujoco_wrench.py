@@ -157,3 +157,24 @@ def test_world_force_gradients_match_mujoco_differences(arm):
     id_q, _ = mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc)
     np.testing.assert_allclose(id_q, _central(tau, q), rtol=1e-6, atol=2e-6)
     np.testing.assert_allclose(tau(q), u, rtol=1e-9, atol=1e-9)
+
+
+def test_world_force_second_order_correction(arm):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    nv = q.size
+    qdd = np.array([0.4, -0.7, 0.2, 0.9])
+    xfrc = _transverse_world_force(len(rows))
+    frozen = list(mw.xfrc_to_link_wrench(ref, q, xfrc))
+
+    def world(x):
+        return mw.inverse_dynamics_gradient(ref, x, qd, qdd, xfrc)[0]
+
+    def link(x):
+        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, -9.81, frozen)), [nv])[0]
+
+    want = _central(world, q) - _central(link, q)
+    got = mw.inverse_dynamics_hessian_correction(ref, q, xfrc)
+    assert np.abs(want).max() > 0.1
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=2e-6)
+    np.testing.assert_allclose(got, got.transpose(0, 2, 1), rtol=0, atol=1e-12)
