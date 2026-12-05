@@ -4244,12 +4244,15 @@ class RBDReference(
         qdd : numpy.ndarray
             N-element joint accelerations.
         """
+        return self._forward_dynamics(q, qd, u, f_ext=f_ext, gravity=-9.81)
+
+    def _forward_dynamics(self, q, qd, u, *, f_ext, gravity):
         if self._embedding is not None:
-            return self._embedding.forward_dynamics(q, qd, u, f_ext=f_ext)
+            return self._embedding.forward_dynamics(q, qd, u, f_ext=f_ext, GRAVITY=gravity)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         u = np.array(u, dtype=np.float64)
-        (c,v,a,f) = self.inverse_dynamics(q, qd, f_ext=f_ext)
+        (c,v,a,f) = self.inverse_dynamics(q, qd, GRAVITY=gravity, f_ext=f_ext)
         minv = self.minv(q)
         qdd = np.matmul(minv, u - c)
         return qdd
@@ -4271,8 +4274,11 @@ class RBDReference(
         (qdd_dq, qdd_dqd) : tuple
             Gradients of joint accelerations wrt q and qd.
         """
+        return self._forward_dynamics_gradient(q, qd, u, f_ext=f_ext, gravity=-9.81)
+
+    def _forward_dynamics_gradient(self, q, qd, u, *, f_ext, gravity):
         if self._embedding is not None:
-            return self._embedding.forward_dynamics_gradient(q, qd, u, f_ext=f_ext)
+            return self._embedding.forward_dynamics_gradient(q, qd, u, f_ext=f_ext, GRAVITY=gravity)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         u = np.array(u, dtype=np.float64)
@@ -4281,8 +4287,8 @@ class RBDReference(
         # there is no additional fd-gradient term: minv is f_ext-independent
         # and the only f_ext dependence is through the qdd/dc_du arguments
         # already threaded here.
-        qdd = self.forward_dynamics(q, qd, u, f_ext=f_ext)
-        dc_du = self.inverse_dynamics_gradient(q, qd, qdd, f_ext=f_ext)
+        qdd = self._forward_dynamics(q, qd, u, f_ext=f_ext, gravity=gravity)
+        dc_du = self.inverse_dynamics_gradient(q, qd, qdd, GRAVITY=gravity, f_ext=f_ext)
         dc_dq, dc_dqd = np.hsplit(dc_du, [len(qd)])
 
         minv = self.minv(q)
@@ -5186,9 +5192,9 @@ class RBDReference(
             Second-order gradients of forward dynamics.
         """
         Minv = self.minv(q)
-        qdd = self.forward_dynamics(q, qd, u)
+        qdd = self._forward_dynamics(q, qd, u, f_ext=None, gravity=GRAVITY)
         di2_dq, di2_dqd, di2_dvdq, dm_dq = self.idsva_so(q, qd, qdd, GRAVITY)
-        fd_dq, fd_dqd = self.forward_dynamics_gradient(q, qd, u)
+        fd_dq, fd_dqd = self._forward_dynamics_gradient(q, qd, u, f_ext=None, gravity=GRAVITY)
 
         daba_dqdq = -np.einsum('il,ljk->ijk', Minv, di2_dq + np.einsum('ilk,lj->ijk', dm_dq, fd_dq) + np.einsum('ilk,lj->ikj', dm_dq, fd_dq))
         daba_dvdq = -np.einsum('il,ljk->ijk', Minv, di2_dvdq + np.einsum('ilk,lj->ijk', dm_dq, fd_dqd))
