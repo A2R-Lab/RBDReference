@@ -203,3 +203,44 @@ def test_friction_models_differ_at_rest(arm):
     got = np.asarray(ref.forward_dynamics(q, zero, u))
     assert np.abs(got).max() > 5.0
     assert np.abs(mj).max() < 0.2 * np.abs(got).max()
+
+
+@pytest.mark.parametrize("asset", ["signed_axis_arm.urdf", "go2.urdf"])
+def test_world_force_derivatives_on_a_floating_base(asset):
+    """First and second order in the Lie tangent, against differences of the
+    reference with the wrench converted at each perturbed configuration."""
+    ref = RBDReference(URDFParser().parse(str(URDF.parent / asset), floating_base=True))
+    rng = np.random.default_rng(4)
+    nq, nv, NB = ref.robot.get_num_pos(), ref.robot.get_num_vel(), ref.robot.get_num_bodies()
+    q = rng.uniform(-1, 1, nq)
+    q[3:7] /= np.linalg.norm(q[3:7])
+    qd, qdd, u = (rng.uniform(-1, 1, nv) for _ in range(3))
+    xfrc = rng.uniform(-3, 3, (NB, 6))
+    frozen = list(mw.xfrc_to_link_wrench(ref, q, xfrc))
+
+    def lie(fun, h=1e-6):
+        cols = []
+        for m in range(nv):
+            e = np.zeros(nv)
+            e[m] = h
+            cols.append((fun(ref.integrate(q, e)) - fun(ref.integrate(q, -e))) / (2 * h))
+        return np.stack(cols, axis=-1)
+
+    def accel(x):
+        return np.asarray(ref.forward_dynamics(x, qd, u, f_ext=list(mw.xfrc_to_link_wrench(ref, x, xfrc))))
+
+    want = lie(accel)
+    got, _ = mw.forward_dynamics_gradient(ref, q, qd, u, xfrc)
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6 * np.abs(want).max())
+
+    def world(x):
+        return mw.inverse_dynamics_gradient(ref, x, qd, qdd, xfrc)[0]
+
+    def link(x):
+        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, -9.81, frozen)), [nv])[0]
+
+    want2 = lie(world) - lie(link)
+    got2 = mw.inverse_dynamics_hessian_correction(ref, q, xfrc)
+    np.testing.assert_allclose(got2, want2, rtol=1e-6, atol=1e-6)
+    # The root tangent directions do not commute: the block is not symmetric.
+    assert np.abs(got2 - got2.transpose(0, 2, 1)).max() > 1.0

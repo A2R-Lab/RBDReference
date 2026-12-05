@@ -191,9 +191,9 @@ def forward_dynamics_gradient(ref, q, qd, u, xfrc):
 
 def link_wrench_d2q(ref, q, xfrc):
     """Second derivative of :func:`xfrc_to_link_wrench`: ``(NB, 6, nv, nv)``,
-    entry ``[i, :, k, m] = d/dq_m (d f_i / dq_k)``. Fixed base only for now."""
-    if ref.robot.floating_base:
-        raise NotImplementedError("link_wrench_d2q: floating base pending")
+    entry ``[i, :, k, m] = d/dq_m (d f_i / dq_k)`` in the configuration tangent.
+    On a floating base the two tangent directions do not commute at the root, so
+    the result is not symmetric in ``(k, m)`` there."""
     NB = ref.robot.get_num_bodies()
     nv = ref.robot.get_num_vel()
     xfrc = _as_rows(xfrc, NB, "xfrc")
