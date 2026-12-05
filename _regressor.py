@@ -179,6 +179,7 @@ class _RegressorMixin:
             dY[:, k] = dI @ da + crf_dv @ (dI @ v) + crf_v @ (dI @ dv)
         return dY
 
+    @_embedded
     def inverse_dynamics_regressor_gradient(self, q, qd, qdd, *, gravity=-9.81):
         """State derivative of the joint-torque regressor (the du x pi cell).
 

@@ -447,8 +447,7 @@ class _PlantMixin:
     def gravity_torque(self, q, *, gravity=-9.81):
         """g(q) = RNEA(q, 0, 0), the generalized gravity (size nv); the oracle of
         grid_plant::gravity_torque."""
-        nv = self.robot.get_num_vel()
-        return np.asarray(self.inverse_dynamics(q, np.zeros(nv), np.zeros(nv), gravity=gravity)[0], dtype=np.float64).reshape(-1)
+        return self.generalized_gravity(q, gravity=gravity)
 
     # ----- cost menu: activations, activated terms, linear feature, named frames -----
 

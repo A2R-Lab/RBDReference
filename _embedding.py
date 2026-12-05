@@ -143,6 +143,46 @@ class EmbeddedReference:
         return self.G(y).T @ np.asarray(vec_full, dtype=np.float64).reshape(-1)
 
     # ── dynamics ──────────────────────────────────────────────────────────
+    def inverse_dynamics_fpass(self, y, yd, ydd=None, *, gravity=-9.81, f_ext=None):
+        """Forward-pass spatial quantities retain one column per full-tree body."""
+        acc = self.gdot_yd(y, yd) if ydd is None else self.expand_qdd(y, yd, ydd)
+        return self.full.inverse_dynamics_fpass(
+            self.expand_q(y), self.expand_qd(y, yd), acc, gravity=gravity, f_ext=f_ext
+        )
+
+    def inverse_dynamics_gradient_fpass_dq(self, y, yd, v, a, *, gravity=-9.81):
+        """Position derivatives of each body column in the reduced tangent."""
+        q, qd = self.expand_q(y), self.expand_qd(y, yd)
+        dq = self.full.inverse_dynamics_gradient_fpass_dq(q, qd, v, a, gravity=gravity)
+        dv = self.full.inverse_dynamics_gradient_fpass_dqd(q, qd, v)
+        G, Vq = self.G(y), self._dqd_dy(y, yd)
+        result = [np.einsum("aib,ik->akb", x, G) + np.einsum("aib,ik->akb", z, Vq)
+                  for x, z in zip(dq, dv)]
+
+        # The pass API supplies actual spatial accelerations. Remove the
+        # zero-generalized-acceleration bias and inherited parent motion to
+        # recover each scalar leader acceleration used by d(qdd_full)/dy.
+        zero = np.zeros(self.nv_full)
+        _, bias, _ = self.full.inverse_dynamics_fpass(q, qd, zero, gravity=gravity)
+        residual = a - bias
+        ydd = np.zeros(self.nv)
+        for follower, _, _, _, _, k in self.followers:
+            leader = self.robot.get_joint_by_id(follower.get_mimic_target_id())
+            i = self.full_robot.get_joint_by_name(leader.get_name()).get_id()
+            parent = self.full_robot.get_parent_id(i)
+            local = residual[:, i]
+            if parent != -1:
+                X = self.full_robot.get_Xmat_Func_by_id(i)(self.full_robot.q_for_joint(i, q))
+                local = local - X @ residual[:, parent]
+            axis = np.asarray(self.full_robot.get_S_by_id(i)).reshape(6)
+            ydd[k] = (axis @ local) / (axis @ axis)
+        for k, direction in enumerate(self._dqdd_dy(y, yd, ydd).T):
+            if np.any(direction):
+                _, da, df = self.full.inverse_dynamics_fpass(q, zero, direction, gravity=0.)
+                result[1][:, k, :] += da
+                result[2][:, k, :] += df
+        return tuple(result)
+
     def inverse_dynamics(self, y, yd, ydd=None, *, gravity=-9.81, f_ext=None):
         q = self.expand_q(y)
         qd = self.expand_qd(y, yd)
@@ -225,7 +265,7 @@ class EmbeddedReference:
 
     # ── joint dynamics (damping, Coulomb friction) in the reduced coordinates ──
     def _joint_dynamics_terms(self, y):
-        """(reduced v-slot, alpha, alpha', b, fr) per joint of the reduced
+        """(reduced v-slot, alpha, alpha', alpha'', b, fr) per joint of the reduced
         robot that declares damping or friction: an independent joint has
         alpha = 1, a follower alpha(y_l) at its leader's slot. The floating
         root carries none."""
@@ -241,7 +281,7 @@ class EmbeddedReference:
         by_id = {}
         for joint, fqi, fvi, lfq, lrq, lrv in self.followers:
             ql = float(y[lrq])
-            by_id[joint.get_id()] = (lrv, joint.coupling_alpha(ql), joint.coupling_alpha_d(ql))
+            by_id[joint.get_id()] = (lrv, joint.coupling_alpha(ql), joint.coupling_alpha_d(ql), joint.coupling_alpha_dd(ql))
         out = []
         for joint in robot.get_joints_ordered_by_id():
             jid = joint.get_id()
@@ -252,11 +292,11 @@ class EmbeddedReference:
             if b == 0.0 and fr == 0.0:
                 continue
             if jid in by_id:
-                lrv, al, ald = by_id[jid]
-                out.append((lrv, al, ald, b, fr))
+                lrv, al, ald, aldd = by_id[jid]
+                out.append((lrv, al, ald, aldd, b, fr))
             else:
                 for k in self._aslist(robot.get_joint_index_v(jid)):
-                    out.append((int(k), 1.0, 0.0, b, fr))
+                    out.append((int(k), 1.0, 0.0, 0.0, b, fr))
         return out
 
     def _friction_shape_and_slope(self, k, qd_k):
@@ -276,7 +316,7 @@ class EmbeddedReference:
         if not terms:
             return out
         yd = np.asarray(yd, dtype=np.float64).reshape(-1)
-        for k, al, _, b, fr in terms:
+        for k, al, _, _, b, fr in terms:
             s, _ = self._friction_shape_and_slope(k, float(yd[k]))
             out[k] += al * al * b * yd[k] + abs(al) * fr * s
         return out
@@ -292,11 +332,76 @@ class EmbeddedReference:
         if not terms:
             return d_y, d_yd
         yd = np.asarray(yd, dtype=np.float64).reshape(-1)
-        for k, al, ald, b, fr in terms:
+        for k, al, ald, _, b, fr in terms:
             s, sl = self._friction_shape_and_slope(k, float(yd[k]))
             d_yd[k, k] += al * al * b + abs(al) * fr * sl
             d_y[k, k] += 2.0 * al * ald * b * yd[k] + np.sign(al) * ald * fr * s
         return d_y, d_yd
+
+    def idsva_so(self, y, yd, ydd, *, gravity=-9.81, f_ext=None, sweep="idsva_so"):
+        """Differentiate G(y).T @ tau(F, G yd, G ydd + Gdot yd) twice.
+
+        The full and reduced input axes below are configuration tangent,
+        velocity, acceleration, in that order. The configuration-configuration
+        block retains the full tree's moving-basis order at the floating root.
+        """
+        q, v, a = self.expand_q(y), self.expand_qd(y, yd), self.expand_qdd(y, yd, ydd)
+        loads = dict(gravity=gravity, f_ext=f_ext)
+        tau = self.full.inverse_dynamics(q, v, a, **loads)[0]
+        jac = np.column_stack((self.full.inverse_dynamics_gradient(q, v, a, **loads),
+                               self.full.crba(q)))
+        qq, vv, vq, aq = getattr(self.full, sweep)(q, v, a, **loads)
+        m, n = self.nv_full, self.nv
+        Q, V, A = slice(0, m), slice(m, 2*m), slice(2*m, 3*m)
+        full_hess = np.zeros((m, 3*m, 3*m))
+        full_hess[:, Q, Q], full_hess[:, V, V] = qq, vv
+        full_hess[:, V, Q], full_hess[:, Q, V] = vq, vq.swapaxes(1, 2)
+        full_hess[:, A, Q], full_hess[:, Q, A] = aq, aq.swapaxes(1, 2)
+
+        G = self.G(y)
+        zero = np.zeros_like(G)
+        mapping = np.block([
+            [G, zero, zero],
+            [self._dqd_dy(y, yd), G, zero],
+            [self._dqdd_dy(y, yd, ydd), self._dqdd_dyd(y, yd), G],
+        ])
+        torque_jac = jac @ mapping
+        result = np.einsum("ir,ijk,js,kt->rst", G, full_hess, mapping, mapping, optimize=True)
+
+        # Nonlinear parts of the map are scalar follower polynomials in a
+        # single leader. Add G.T @ jac @ D²map and the product rule for G.T.
+        proj_jac = G.T @ jac
+        for joint, _, i, _, qi, k in self.followers:
+            beta = joint.coupling_alpha_d(y[qi])
+            gamma = joint.coupling_alpha_dd(y[qi])
+            coeffs = joint.get_coupling_coefficients()
+            fourth = 24 * coeffs[4] if joint.get_coupling_kind() == "polynomial" else 0.
+            vk, ak = n+k, 2*n+k
+            result[:, k, k] += (proj_jac[:, i] * beta + proj_jac[:, m+i] * gamma * yd[k]
+                                + proj_jac[:, 2*m+i] * (gamma * ydd[k] + fourth * yd[k]**2))
+            cross = proj_jac[:, m+i] * beta + proj_jac[:, 2*m+i] * (2*gamma*yd[k])
+            result[:, k, vk] += cross
+            result[:, vk, k] += cross
+            result[:, vk, vk] += proj_jac[:, 2*m+i] * (2*beta)
+            result[:, ak, k] += proj_jac[:, 2*m+i] * beta
+            result[:, k, ak] += proj_jac[:, 2*m+i] * beta
+            result[k, k, :] += beta * torque_jac[i]
+            result[k, :, k] += beta * torque_jac[i]
+            result[k, k, k] += gamma * tau[i]
+
+        for k, alpha, beta, gamma, damping, friction in self._joint_dynamics_terms(y):
+            shape, slope = self._friction_shape_and_slope(k, yd[k])
+            curvature = (-2 * shape * slope / self.reduced.friction_width[k]
+                         if self.reduced.friction_model == "tanh" else 0.)
+            result[k, k, k] += (2*(beta**2 + alpha*gamma)*damping*yd[k]
+                                + np.sign(alpha)*gamma*friction*shape)
+            cross = 2*alpha*beta*damping + np.sign(alpha)*beta*friction*slope
+            result[k, n+k, k] += cross
+            result[k, k, n+k] += cross
+            result[k, n+k, n+k] += abs(alpha)*friction*curvature
+
+        pos, vel, acc = slice(0, n), slice(n, 2*n), slice(2*n, 3*n)
+        return result[:, pos, pos], result[:, vel, vel], result[:, vel, pos], result[:, acc, pos]
 
     def forward_dynamics_gradient(self, y, yd, u, *, gravity=-9.81, f_ext=None):
         ydd = self.forward_dynamics(y, yd, u, f_ext=f_ext, gravity=gravity)
@@ -384,6 +489,27 @@ class EmbeddedReference:
         Y = np.asarray(self.full.inverse_dynamics_regressor(self.expand_q(y), self.expand_qd(y, yd),
                                                             self.expand_qdd(y, yd, ydd), gravity=gravity), dtype=np.float64)
         return self.G(y).T @ Y
+
+    def inverse_dynamics_regressor_gradient(self, y, yd, ydd, *, gravity=-9.81):
+        """Differentiate the reduced regressor G.T @ Y(F, G yd, G ydd + Gdot yd)."""
+        q, v, a = self.expand_q(y), self.expand_qd(y, yd), self.expand_qdd(y, yd, ydd)
+        G = self.G(y)
+        Y = self.full.inverse_dynamics_regressor(q, v, a, gravity=gravity)
+        Yq, Yv = self.full.inverse_dynamics_regressor_gradient(q, v, a, gravity=gravity)
+        Vq = self._dqd_dy(y, yd)
+        Aq, Av = self._dqdd_dy(y, yd, ydd), self._dqdd_dyd(y, yd)
+        # Y is affine in acceleration. At zero velocity and gravity its value
+        # in direction da is precisely the acceleration part of the derivative.
+        zero = np.zeros_like(v)
+        result_q, result_v = [], []
+        for k in range(self.nv):
+            dYq = np.einsum("i,ijp->jp", G[:, k], Yq) + np.einsum("i,ijp->jp", Vq[:, k], Yv)
+            dYv = np.einsum("i,ijp->jp", G[:, k], Yv)
+            result_q.append(G.T @ (dYq + self.full.inverse_dynamics_regressor(q, zero, Aq[:, k], gravity=0.)))
+            result_v.append(G.T @ (dYv + self.full.inverse_dynamics_regressor(q, zero, Av[:, k], gravity=0.)))
+        for k, i, beta in self.dG_dy(y):
+            result_q[k][k] += beta * Y[i]
+        return np.stack(result_q), np.stack(result_v)
 
     def kinetic_energy_regressor(self, y, yd):
         return self.full.kinetic_energy_regressor(self.expand_q(y), self.expand_qd(y, yd))

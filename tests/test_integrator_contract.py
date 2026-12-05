@@ -23,10 +23,10 @@ class ScalarSystem(RBDReference):
     def dIntegrate(self, q, increment, with_respect_to):
         return np.eye(1)
 
-    def forward_dynamics(self, q, qd, u, f_ext=None):
+    def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         return -self.stiffness * np.asarray(q) + u + (0 if f_ext is None else f_ext)
 
-    def forward_dynamics_gradient(self, q, qd, u, f_ext=None):
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         return -self.stiffness * np.eye(1), np.zeros((1, 1))
 
     def minv(self, q):
@@ -139,7 +139,7 @@ def test_floating_rotation_order_two_with_independent_quaternion_ode(scheme):
     v0 = np.zeros(nv); v0[3:6] = [0.7, -0.2, 0.3]
     acceleration = np.zeros(nv); acceleration[3:6] = [-0.3, 0.8, 0.1]
     # Prescribed acceleration isolates manifold stage math from robot dynamics.
-    ref.forward_dynamics = lambda q, v, u, f_ext=None: acceleration.copy()
+    ref.forward_dynamics = lambda q, v, u, *, gravity=-9.81, f_ext=None: acceleration.copy()
 
     def quaternion_rhs(t, quat):
         omega = v0[3:6] + t*acceleration[3:6]

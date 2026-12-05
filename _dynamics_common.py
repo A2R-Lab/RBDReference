@@ -47,13 +47,11 @@ def integrate_step(retract, acceleration, q, qd, u, dt, integrator_type, **loads
         q_new = retract(q, dt * qd + 0.5 * dt * dt * qdd1)
         return np.concatenate([q_new, v_new])
     # Full-state stages, each retracted from the original configuration.
-    N = len(b_list)
     qdd_list = [qdd1]
     qd_list = [qd]
     prev_qdd = qdd1
-    for stage_idx in range(1, N):
-        c_prev = c_list[stage_idx - 1]
-        p_q  = retract(q, c_prev * dt * qd_list[-1])
+    for c_prev in c_list:
+        p_q = retract(q, c_prev * dt * qd_list[-1])
         p_qd = qd + c_prev * dt * prev_qdd
         stage_qdd = np.asarray(acceleration(p_q, p_qd, u, **loads)).reshape(-1)
         qdd_list.append(stage_qdd)
@@ -70,7 +68,9 @@ def compose_fd_hessian(Minv, id_blocks, fd_gradient):
     """Implicit derivatives of M(q) qdd + bias(q, v) = u, in public block order."""
     di2_dq, di2_dqd, di2_dvdq, dm_dq = id_blocks
     fd_dq, fd_dqd = fd_gradient
-    daba_dqdq = -np.einsum('il,ljk->ijk', Minv, di2_dq + np.einsum('ilk,lj->ijk', dm_dq, fd_dq) + np.einsum('ilk,lj->ikj', dm_dq, fd_dq))
+    qq_rhs = (di2_dq + np.einsum('ilk,lj->ijk', dm_dq, fd_dq)
+              + np.einsum('ilk,lj->ikj', dm_dq, fd_dq))
+    daba_dqdq = -np.einsum('il,ljk->ijk', Minv, qq_rhs)
     daba_dvdq = -np.einsum('il,ljk->ijk', Minv, di2_dvdq + np.einsum('ilk,lj->ijk', dm_dq, fd_dqd))
     daba_dvdv = -np.einsum('il,ljk->ijk', Minv, di2_dqd)
     daba_dtdq = -np.einsum('il,ljk->ijk', Minv, np.einsum('ilk,lj->ijk', dm_dq, Minv))

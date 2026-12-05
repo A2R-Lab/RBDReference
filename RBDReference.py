@@ -1,11 +1,10 @@
-import numpy as np
-
-from ._embedding import _embedded
 import copy
+
+import numpy as np
 import sympy as sp
 
-from ._dynamics_common import butcher, compose_fd_hessian, integrate_step
-from ._dynamics_common import _root_acceleration
+from ._dynamics_common import _root_acceleration, butcher, compose_fd_hessian, integrate_step
+from ._embedding import _embedded
 from ._plant import _PlantMixin
 from ._forces import _coerce_f_ext
 from ._energy import _EnergyMixin
@@ -702,6 +701,8 @@ class RBDReference(
 
     # ----- Multi-integrator one-step time-integration -----
 
+    _integrator_butcher = staticmethod(butcher)
+
     def integrator(self, q, qd, u, dt, integrator_type: str = "euler", *, gravity=-9.81, f_ext=None):
         """One time-integration step: x_{k+1} = integrator(x_k, u_k, dt).
 
@@ -971,32 +972,6 @@ class RBDReference(
             [-v[4],  v[3],    0,    0,    0,    0]]
         return -np.asarray(res, dtype=np.float64)
     
-    def factor_functions(self, I, v, number=3):
-        """Helper functions for factorization in IDSVA and RNEA gradient.
-
-        Parameters
-        ----------
-        I : numpy.ndarray
-            6x6 spatial inertia matrix.
-        v : numpy.ndarray
-            6D spatial velocity vector.
-        number : int
-            Type of factorization to perform.
-
-        Returns
-        -------
-        B : numpy.ndarray
-            The resulting factorized matrix.
-        """
-        # helper function defined in spatial_v2_extended library, called by idsva() and inverse_dynamics_gradient()
-        if number == 1:
-            B = self.dual_cross_operator(v) * I
-        elif number == 2:
-            B = self.icrf(np.matmul(I,v)) - I * self.cross_operator(v)
-        else:
-            B = 1/2 * (np.matmul(self.dual_cross_operator(v),I) + self.icrf(np.matmul(I,v)) - np.matmul(I, self.cross_operator(v)))
-
-        return B
 
     def _mxS(self, S, vec, alpha=1.0):
         """Compute the product of a cross operator matrix and a motion subspace matrix.
@@ -1433,26 +1408,6 @@ class RBDReference(
     """
     End Effectors Pose Gradients
     """
-    def equals_or_hstack(self, obj, col):
-        """Concatenate or assign vectors depending on initialization state.
-
-        Parameters
-        ----------
-        target : numpy.ndarray or None
-            Target array to concatenate to.
-        source : numpy.ndarray
-            Array to append.
-
-        Returns
-        -------
-        res : numpy.ndarray
-            The resulting concatenated array.
-        """
-        if obj is None:
-            obj = col
-        else:
-            obj = np.hstack((obj,col))
-        return obj
 
     def _normalize_kinematics_q(self, q):
         """Ensure the joint position vector corresponds to the robot degrees of freedom.
@@ -2614,11 +2569,6 @@ class RBDReference(
             return float(joint.get_mimic_multiplier())
         return 1.0
 
-    def _mimic_offset(self, jid):
-        joint = self.robot.get_joint_by_id(jid)
-        if getattr(joint, "is_mimic", False):
-            return float(joint.get_mimic_offset())
-        return 0.0
 
     @staticmethod
     def _Sq(S, qvec):
@@ -2657,6 +2607,7 @@ class RBDReference(
                 return True
         return False
 
+    @_embedded
     def inverse_dynamics_fpass(self, q, qd, qdd=None, *, gravity=-9.81, f_ext=None):
         """Perform the forward pass of the Recursive Newton-Euler Algorithm.
 
@@ -3794,6 +3745,7 @@ class RBDReference(
         return H
 
     ##### Testing original RNEA_grad to help with CUDA 
+    @_embedded
     def inverse_dynamics_gradient_fpass_dq(self, q, qd, v, a, *, gravity=-9.81):
         """Forward pass gradient with respect to joint positions for RNEA.
 
@@ -4128,6 +4080,7 @@ class RBDReference(
         return np.hstack((dc_dq, dc_dqd))
 
 
+    @_embedded
     def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Compute the joint accelerations for the given state and torques.
 
@@ -4145,8 +4098,6 @@ class RBDReference(
         qdd : numpy.ndarray
             N-element joint accelerations.
         """
-        if self._embedding is not None:
-            return self._embedding.forward_dynamics(q, qd, u, f_ext=f_ext, gravity=gravity)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         u = np.array(u, dtype=np.float64)
@@ -4155,6 +4106,7 @@ class RBDReference(
         qdd = np.matmul(minv, u - c)
         return qdd
     
+    @_embedded
     def forward_dynamics_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Compute the gradients of the forward dynamics.
 
@@ -4172,8 +4124,6 @@ class RBDReference(
         (qdd_dq, qdd_dqd) : tuple
             Gradients of joint accelerations wrt q and qd.
         """
-        if self._embedding is not None:
-            return self._embedding.forward_dynamics_gradient(q, qd, u, f_ext=f_ext, gravity=gravity)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         u = np.array(u, dtype=np.float64)
@@ -4366,7 +4316,7 @@ class RBDReference(
             n_int = n
         body_alpha = [self._mimic_multiplier(i) for i in range(NB)]
 
-        gravity_vec = np.zeros(6); gravity_vec[5] = -gravity
+        gravity_vec = _root_acceleration(gravity)
         X = np.zeros((NB, 6, 6))
         dX = np.zeros((NB, n_int, 6, 6))
         d2X = np.zeros((NB, n_int, n_int, 6, 6))
@@ -4482,6 +4432,9 @@ class RBDReference(
         (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq) : tuple
             Second-order derivatives of torques and inertia matrix.
         """
+        if self._embedding is not None:
+            return self._embedding.idsva_so(q, qd, qdd, gravity=gravity, f_ext=f_ext,
+                                            sweep="idsva_so_body_frame")
         # Floating-base gravity Hessian is added analytically after the main
         # sweep; the sweep itself runs with zero gravity to avoid double-counting.
         idsva_gravity = 0.0 if self.robot.floating_base else gravity
@@ -4501,8 +4454,7 @@ class RBDReference(
         aJ = np.zeros((6,NB))
         psid = [None] * NB
         psidd = [None] * NB
-        gravity_vec = np.zeros(6)
-        gravity_vec[5] = -idsva_gravity # a_base is gravity vec
+        gravity_vec = _root_acceleration(idsva_gravity)
 
         # Mimic-aware indexing strategy: when ANY actuated joint is a URDF
         # <mimic> joint, multiple bodies share the same project-layout v-slot.
@@ -4811,6 +4763,9 @@ class RBDReference(
         Bloated by design (~5× the inner work of `idsva_so`'s subtree-broadcast
         form). Not on any hot path; not GPU-friendly.
         """
+        if self._embedding is not None:
+            return self._embedding.idsva_so(q, qd, qdd, gravity=gravity, f_ext=f_ext,
+                                            sweep="idsva_so_world_frame")
         q = np.array(q, dtype=np.float64)
         if self.robot.floating_base and self.robot.using_quaternion:
             q[3:7] = self._normalize_xyzw_quaternion(q[3:7])
