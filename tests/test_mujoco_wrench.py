@@ -368,3 +368,59 @@ def test_raw_xfrc_applied_rows_map_by_name(arm):
         mw.xfrc_from_mujoco(ref, names[:-1], raw[:-1])
     with pytest.raises(ValueError, match="shape"):
         mw.xfrc_from_mujoco(ref, names, raw[:, :3])
+
+
+def test_floating_base_against_mujoco_with_separate_fixed_links():
+    """go2 with a free joint, loaded in MuJoCo with its fixed-joint links kept as
+    separate bodies. Values are compared in MuJoCo's own coordinates. The force
+    must act at MuJoCo's body centre of mass, which differs from the project
+    body's (it merges the fixed links), so ``point`` is required here."""
+    import re
+    from RBDReference.equivalents import mujoco_convention as mc
+
+    path = URDF.parent / "go2.urdf"
+    text = re.sub(r"<(visual|collision)>.*?</\1>", "", path.read_text(), flags=re.S)
+    spec = mujoco.MjSpec.from_string(text)
+    spec.compiler.fusestatic = False
+    spec.body("base").add_freejoint()
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    ref = mw.mujoco_reference(URDFParser().parse(str(path), floating_base=True))
+    NB, nv = ref.robot.get_num_bodies(), ref.robot.get_num_vel()
+    names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in range(model.nbody)]
+    joints = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(1, model.njnt)]
+    assert joints == [ref.robot.get_joint_by_id(j).get_name() for j in range(1, NB)]
+    point = model.body_ipos[[names.index(n) for n in mw.project_body_names(ref)]]
+
+    rng = np.random.default_rng(3)
+    lo, hi = model.jnt_range[1:, 0], model.jnt_range[1:, 1]      # stay inside MuJoCo's joint limits
+    q = np.concatenate([rng.uniform(-0.5, 0.5, 3), rng.normal(size=4), lo + (hi - lo) * rng.uniform(0.3, 0.7, nv - 6)])
+    q[3:7] /= np.linalg.norm(q[3:7])
+    qd = rng.uniform(0.5, 1.5, nv) * rng.choice([-1, 1], nv)
+    u_mj = rng.uniform(-1, 1, nv)
+    R = mc.base_rotation(q)
+    u = mc.force_mjx_to_pin(u_mj, R)
+    xfrc = rng.uniform(-3, 3, (NB, 6))
+
+    def mj(raw):
+        data.qpos[:] = mc.q_pin_to_mjx(q)
+        data.qvel[:] = mc.v_pin_to_mjx(qd, R)
+        data.qfrc_applied[:] = u_mj
+        data.xfrc_applied[:] = raw
+        mujoco.mj_forward(model, data)
+        assert data.nefc == 0
+        return data.qacc.copy()
+
+    def ours(view):
+        return mc.fd_qdd_pin_to_mjx(np.asarray(view.forward_dynamics(q, qd, u)), qd, R)
+
+    free = mj(0.0)
+    tol = 1e-6 * np.abs(free).max()          # MuJoCo reads the URDF in single precision
+    np.testing.assert_allclose(ours(ref), free, rtol=0, atol=tol)
+    forced = mj(mw.xfrc_to_mujoco(ref, names, xfrc))
+    assert np.abs(forced - free).max() > 100.0
+    np.testing.assert_allclose(ours(mw.WorldWrenchView(ref, xfrc, point=point)), forced, rtol=0, atol=tol)
+    # At the merged centre of mass the same force gives a different motion.
+    assert np.abs(ours(mw.WorldWrenchView(ref, xfrc)) - forced).max() > 1.0
+    with pytest.raises(ValueError, match="point"):
+        mw.xfrc_to_link_wrench(ref, q, xfrc, point=point[:, :2])
