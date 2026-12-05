@@ -61,15 +61,15 @@ class ProjectModelAdapter:
     def joint_types_by_name(self):
         return self.robot.get_joint_types_by_name()
 
-    def inverse_dynamics(self, q, qd, qdd, f_ext=None):
-        c, _v, _a, _f = self.reference.inverse_dynamics(q, qd, qdd, f_ext=f_ext)
+    def inverse_dynamics(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
+        c, _v, _a, _f = self.reference.inverse_dynamics(q, qd, qdd, f_ext=f_ext, gravity=gravity)
         return normalize_vector(c)
 
-    def aba(self, q, qd, tau, f_ext=None):
-        return normalize_vector(self.reference.aba(q, qd, tau, f_ext=f_ext))
+    def aba(self, q, qd, tau, *, gravity=-9.81, f_ext=None):
+        return normalize_vector(self.reference.aba(q, qd, tau, f_ext=f_ext, gravity=gravity))
 
-    def forward_dynamics(self, q, qd, u, f_ext=None):
-        return normalize_vector(self.reference.forward_dynamics(q, qd, u, f_ext=f_ext))
+    def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        return normalize_vector(self.reference.forward_dynamics(q, qd, u, f_ext=f_ext, gravity=gravity))
 
     def minv(self, q):
         return normalize_matrix(self.reference.minv(q))
@@ -79,19 +79,19 @@ class ProjectModelAdapter:
 
     # ----- Energy / generalized gravity / Coriolis (R1) -----
 
-    def generalized_gravity(self, q):
+    def generalized_gravity(self, q, *, gravity=-9.81):
         return normalize_vector(self.reference.generalized_gravity(q))
 
-    def nonlinear_effects(self, q, qd):
+    def nonlinear_effects(self, q, qd, *, gravity=-9.81, f_ext=None):
         return normalize_vector(self.reference.nonlinear_effects(q, qd))
 
     def kinetic_energy(self, q, qd):
         return float(self.reference.kinetic_energy(q, qd))
 
-    def potential_energy(self, q):
+    def potential_energy(self, q, *, gravity=-9.81):
         return float(self.reference.potential_energy(q))
 
-    def mechanical_energy(self, q, qd):
+    def mechanical_energy(self, q, qd, *, gravity=-9.81):
         return float(self.reference.mechanical_energy(q, qd))
 
     def coriolis_matrix(self, q, qd):
@@ -140,25 +140,25 @@ class ProjectModelAdapter:
             names.append(joint.get_name() if joint is not None else None)
         return names
 
-    def inverse_dynamics_regressor(self, q, qd, qdd):
+    def inverse_dynamics_regressor(self, q, qd, qdd, *, gravity=-9.81):
         return normalize_matrix(self.reference.inverse_dynamics_regressor(q, qd, qdd))
 
-    def inverse_dynamics_regressor_gradient(self, q, qd, qdd):
+    def inverse_dynamics_regressor_gradient(self, q, qd, qdd, *, gravity=-9.81):
         """State derivative of the joint-torque regressor: (dY_dq, dY_dqd),
         each (nv, nv, 10*NB) with slice [c] = dY/d(x_c) (the B.0 du x pi cell)."""
         dY_dq, dY_dqd = self.reference.inverse_dynamics_regressor_gradient(q, qd, qdd)
         return np.asarray(dY_dq, dtype=np.float64), np.asarray(dY_dqd, dtype=np.float64)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Forward-dynamics inertial-parameter gradient dqdd/dpi (nv x 10*NB)."""
         return normalize_matrix(self.reference.forward_dynamics_parameter_gradient(q, qd, u))
 
-    def inverse_dynamics_gradient(self, q, qd, qdd, f_ext=None):
-        dc_du = normalize_matrix(self.reference.inverse_dynamics_gradient(q, qd, qdd, f_ext=f_ext))
+    def inverse_dynamics_gradient(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
+        dc_du = normalize_matrix(self.reference.inverse_dynamics_gradient(q, qd, qdd, f_ext=f_ext, gravity=gravity))
         return dc_du[:, : self.nv], dc_du[:, self.nv :]
 
-    def forward_dynamics_gradient(self, q, qd, u, f_ext=None):
-        dqdd_dq, dqdd_dqd = self.reference.forward_dynamics_gradient(q, qd, u, f_ext=f_ext)
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        dqdd_dq, dqdd_dqd = self.reference.forward_dynamics_gradient(q, qd, u, f_ext=f_ext, gravity=gravity)
         return normalize_matrix(dqdd_dq), normalize_matrix(dqdd_dqd)
 
     def f_ext_gradient(self, q):
@@ -173,8 +173,8 @@ class ProjectModelAdapter:
             np.asarray(g["did_du_dfext_dq"], dtype=np.float64),
         )
 
-    def idsva_so_body_frame(self, q, qd, qdd):
-        d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.reference.idsva_so_body_frame(q, qd, qdd)
+    def idsva_so_body_frame(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
+        d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.reference.idsva_so_body_frame(q, qd, qdd, gravity=gravity, f_ext=f_ext)
         return (
             np.asarray(d2tau_dq, dtype=np.float64),
             np.asarray(d2tau_dqd, dtype=np.float64),
@@ -182,8 +182,8 @@ class ProjectModelAdapter:
             np.asarray(dM_dq, dtype=np.float64),
         )
 
-    def fdsva_so(self, q, qd, u):
-        daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq = self.reference.fdsva_so(q, qd, u)
+    def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq = self.reference.fdsva_so(q, qd, u, gravity=gravity, f_ext=f_ext)
         return (
             np.asarray(daba_dqdq, dtype=np.float64),
             np.asarray(daba_dvdq, dtype=np.float64),
@@ -197,18 +197,18 @@ class ProjectModelAdapter:
     # forward_dynamics, minv, etc.). Floating-base support is implemented
     # in RBDReference via Lie-group retract + SO(3) right-Jacobian.
 
-    def integrator(self, q, qd, u, dt, integrator_type: str = "euler", f_ext=None):
+    def integrator(self, q, qd, u, dt, integrator_type: str = "euler", *, gravity=-9.81, f_ext=None):
         return normalize_vector(
-            self.reference.integrator(q, qd, u, dt, integrator_type=integrator_type, f_ext=f_ext)
+            self.reference.integrator(q, qd, u, dt, integrator_type=integrator_type, f_ext=f_ext, gravity=gravity)
         )
 
-    def integrator_gradient(self, q, qd, u, dt, integrator_type: str = "euler", f_ext=None):
+    def integrator_gradient(self, q, qd, u, dt, integrator_type: str = "euler", *, gravity=-9.81, f_ext=None):
         """Return [A | B] of shape (2*nv, 3*nv) in tangent-space column order
         [d/dq | d/dqd | d/du]. For floating-base the d/dq columns are in the
         nv-tangent of q (not the nq scalar perturbation). `f_ext` (optional,
         body-major local-frame) is threaded into every FD value/gradient eval."""
         return normalize_matrix(
-            self.reference.integrator_gradient(q, qd, u, dt, integrator_type=integrator_type, f_ext=f_ext)
+            self.reference.integrator_gradient(q, qd, u, dt, integrator_type=integrator_type, f_ext=f_ext, gravity=gravity)
         )
 
     # ----- General-frame Jacobians + operational-space inertia (E2) -----

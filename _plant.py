@@ -103,28 +103,28 @@ class _PlantMixin:
 
     # ----- plant step (thin wrappers over the integrator) -----
 
-    def plant_step(self, q, qd, u, dt, integrator_type="euler"):
+    def plant_step(self, q, qd, u, dt, integrator_type="euler", *, gravity=-9.81, f_ext=None):
         """x_{k+1} = integrator(q, qd, u, dt) — pass-through to `self.integrator`.
 
         Returns the (nq + nv,) next state, mirroring CUDA `plant_step`.
         """
         return np.asarray(
-            self.integrator(q, qd, u, dt, integrator_type=integrator_type),
+            self.integrator(q, qd, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext),
             dtype=np.float64,
         )
 
-    def plant_step_gradient(self, q, qd, u, dt, integrator_type="euler"):
+    def plant_step_gradient(self, q, qd, u, dt, integrator_type="euler", *, gravity=-9.81, f_ext=None):
         """[A | B] = [d x_{k+1}/dq | d/dqd | d/du], shape (2*nv, 3*nv).
 
         Pass-through to `self.integrator_gradient`, mirroring CUDA
         `plant_step_gradient` (the s_dAB surface).
         """
         return np.asarray(
-            self.integrator_gradient(q, qd, u, dt, integrator_type=integrator_type),
+            self.integrator_gradient(q, qd, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext),
             dtype=np.float64,
         )
 
-    def _d2qdd_tangent(self, q, qd, u):
+    def _d2qdd_tangent(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Assemble the full forward-dynamics Hessian over the 3*nv tangent
         z = [dq (nv); dqd (nv); du (nv)] from the four `fdsva_so` blocks.
 
@@ -153,7 +153,7 @@ class _PlantMixin:
         transposes.
         """
         nv = self.robot.get_num_vel()
-        daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq = self.fdsva_so(q, qd, u)
+        daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq = self.fdsva_so(q, qd, u, gravity=gravity, f_ext=f_ext)
         nz = 3 * nv
         qsl, vsl, usl = slice(0, nv), slice(nv, 2 * nv), slice(2 * nv, nz)
         D2 = np.zeros((nv, nz, nz), dtype=np.float64)
@@ -167,7 +167,7 @@ class _PlantMixin:
         D2[:, qsl, usl] = np.transpose(daba_dtdq, (0, 2, 1))
         return D2
 
-    def plant_step_hessian(self, q, qd, u, dt, integrator_type="euler"):
+    def plant_step_hessian(self, q, qd, u, dt, integrator_type="euler", *, gravity=-9.81, f_ext=None):
         """Second-order sensitivity of the integrator step x_{k+1} = [q; v].
 
         Returns ``H`` of shape ``(2*nv, 3*nv, 3*nv)`` (the s_d2AB surface),
@@ -236,7 +236,7 @@ class _PlantMixin:
         qsl, vsl = slice(0, nv), slice(nv, 2 * nv)
         si = integrator_type == "semi_implicit_euler"
 
-        D2 = self._d2qdd_tangent(q, qd, u)  # (nv, 3nv, 3nv), axes [out, b, a]
+        D2 = self._d2qdd_tangent(q, qd, u, gravity=gravity, f_ext=f_ext)  # (nv, 3nv, 3nv), axes [out, b, a]
         # Reorder to (out, a=perturb, b=column). Symmetric for a fixed base;
         # carries the asymmetric free-flyer q-q block otherwise.
         D2T = np.transpose(D2, (0, 2, 1))
@@ -266,13 +266,13 @@ class _PlantMixin:
             return H
 
         # SI-Euler: q_{k+1} = integrate(q, dt*v_{k+1}), v_{k+1} = qd + dt*qdd(z).
-        qdd = np.asarray(self.forward_dynamics(q, qd, u), dtype=np.float64).reshape(-1)
+        qdd = np.asarray(self.forward_dynamics(q, qd, u, gravity=gravity, f_ext=f_ext), dtype=np.float64).reshape(-1)
         v_new = np.asarray(qd, dtype=np.float64) + dt * qdd
         w = dt * v_new
         Jv = self.dIntegrate(q, w, "v")          # (nv, nv)  d q_{k+1}/d w
         d2qv = self.d2Integrate(q, w, "q", "v")  # [out, col, incr]  d dInt_q / d w
         d2vv = self.d2Integrate(q, w, "v", "v")  # [out, col, incr]  d dInt_v / d w
-        J_qq, J_qv = self.forward_dynamics_gradient(q, qd, u)
+        J_qq, J_qv = self.forward_dynamics_gradient(q, qd, u, gravity=gravity, f_ext=f_ext)
         Minv = np.asarray(self.minv(q), dtype=np.float64)
         I_n = np.eye(nv)
         # Vgrad = d v_{k+1}/dz = [dt*J_qq | I + dt*J_qv | dt*Minv]  (nv, 3nv).
@@ -444,11 +444,11 @@ class _PlantMixin:
         hess_x[:nv, :nv] = Jp.T @ (W[:, None] * Jp)  # J_p^T diag(W) J_p
         return value, grad_x, hess_x
 
-    def gravity_torque(self, q, GRAVITY=-9.81):
+    def gravity_torque(self, q, *, gravity=-9.81):
         """g(q) = RNEA(q, 0, 0), the generalized gravity (size nv); the oracle of
         grid_plant::gravity_torque."""
         nv = self.robot.get_num_vel()
-        return np.asarray(self.inverse_dynamics(q, np.zeros(nv), np.zeros(nv), GRAVITY=GRAVITY)[0], dtype=np.float64).reshape(-1)
+        return np.asarray(self.inverse_dynamics(q, np.zeros(nv), np.zeros(nv), gravity=gravity)[0], dtype=np.float64).reshape(-1)
 
     # ----- cost menu: activations, activated terms, linear feature, named frames -----
 

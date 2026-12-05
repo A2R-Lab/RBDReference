@@ -25,7 +25,7 @@ def moving_arm(request):
 
 def test_fdsva_gravity_matches_aba_derivatives(moving_arm):
     ref, model, data, q, v, torque, gravity = moving_arm
-    qq, vq, vv, tq = ref.fdsva_so(q, v, torque, GRAVITY=gravity)
+    qq, vq, vv, tq = ref.fdsva_so(q, v, torque, gravity=gravity)
 
     def jacobian(position, velocity):
         # Pinocchio reuses buffers in data; stack copies all three Jacobians.
@@ -47,5 +47,5 @@ def test_fd_parameter_gradient_matches_pinocchio(moving_arm):
     # stores Iyy before Ixz in each ten-column inertial block, GRiD after it.
     columns = regressor.reshape(model.nv, -1, 10)[:, :, [0, 1, 2, 3, 4, 5, 7, 6, 8, 9]]
     expected = -np.linalg.solve(pin.crba(model, data, q), columns.reshape(model.nv, -1))
-    actual = ref.forward_dynamics_parameter_gradient(q, v, torque, GRAVITY=gravity)
+    actual = ref.forward_dynamics_parameter_gradient(q, v, torque, gravity=gravity)
     np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=2e-7)

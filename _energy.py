@@ -10,8 +10,8 @@ Pinocchio:
   - nonlinear_effects     vs pin.nonLinearEffects
   - coriolis_matrix       vs pin.computeCoriolisMatrix
 
-Sign convention: `GRAVITY` is the scalar gravity acceleration (default -9.81),
-matching `RBDReference.inverse_dynamics`. PE uses the gravity vector g = [0,0,GRAVITY] so
+Sign convention: `gravity` is the scalar gravity acceleration (default -9.81),
+matching `RBDReference.inverse_dynamics`. PE uses the gravity vector g = [0,0,gravity] so
 that `PE = -M_total * g . p_com` reproduces Pinocchio's potential energy.
 """
 
@@ -24,19 +24,19 @@ class _EnergyMixin:
     """Energy / generalized-gravity / Coriolis numpy reference."""
 
     @_embedded
-    def generalized_gravity(self, q, GRAVITY=-9.81):
+    def generalized_gravity(self, q, *, gravity=-9.81):
         """g(q) = RNEA(q, 0, 0): the generalized gravity torque (size nv)."""
         n = self.robot.get_num_vel()
         zero = np.zeros(n, dtype=np.float64)
-        c, _v, _a, _f = self.inverse_dynamics(q, zero, zero, GRAVITY=GRAVITY)
+        c, _v, _a, _f = self.inverse_dynamics(q, zero, zero, gravity=gravity)
         return np.asarray(c, dtype=np.float64).reshape(-1)
 
     @_embedded
-    def nonlinear_effects(self, q, qd, GRAVITY=-9.81):
+    def nonlinear_effects(self, q, qd, *, gravity=-9.81, f_ext=None):
         """c(q, qd) = RNEA(q, qd, 0) = C(q,qd) qd + g(q) (size nv)."""
         n = self.robot.get_num_vel()
         zero = np.zeros(n, dtype=np.float64)
-        c, _v, _a, _f = self.inverse_dynamics(q, qd, zero, GRAVITY=GRAVITY)
+        c, _v, _a, _f = self.inverse_dynamics(q, qd, zero, gravity=gravity, f_ext=f_ext)
         return np.asarray(c, dtype=np.float64).reshape(-1)
 
     @_embedded
@@ -47,22 +47,22 @@ class _EnergyMixin:
         return 0.5 * float(qd @ M @ qd)
 
     @_embedded
-    def potential_energy(self, q, GRAVITY=-9.81):
-        """PE = -M_total * g . p_com, with g = [0, 0, GRAVITY].
+    def potential_energy(self, q, *, gravity=-9.81):
+        """PE = -M_total * g . p_com, with g = [0, 0, gravity].
 
         Matches Pinocchio's `computePotentialEnergy` (PE increases with height
         for the physical g < 0)."""
         m_total, com = self._total_mass_and_com(q)
-        g_vec = np.array([0.0, 0.0, GRAVITY], dtype=np.float64)
+        g_vec = np.array([0.0, 0.0, gravity], dtype=np.float64)
         return -float(m_total) * float(g_vec @ com)
 
     @_embedded
-    def mechanical_energy(self, q, qd, GRAVITY=-9.81):
+    def mechanical_energy(self, q, qd, *, gravity=-9.81):
         """KE + PE."""
-        return self.kinetic_energy(q, qd) + self.potential_energy(q, GRAVITY=GRAVITY)
+        return self.kinetic_energy(q, qd) + self.potential_energy(q, gravity=gravity)
 
     @_embedded
-    def coriolis_matrix(self, q, qd, GRAVITY=-9.81):
+    def coriolis_matrix(self, q, qd):
         """Coriolis matrix C(q, qd) with C qd + g = nonlinear effects.
 
         A direct port of Pinocchio's ``computeCoriolisMatrix`` spatial recursion

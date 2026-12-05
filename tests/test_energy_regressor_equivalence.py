@@ -19,7 +19,7 @@ exercised transitively through the joint-torque regressor.
 Convention notes:
   * KE regressor uses the RNEA-forward-pass per-link spatial velocity v_i (local
     frame); 1/2 v_i^T I_i v_i is frame-invariant, so it matches pinocchio's value.
-  * PE regressor uses g = [0, 0, GRAVITY] and PE = -sum_i g . (m_i p_i + R_i h_i);
+  * PE regressor uses g = [0, 0, gravity] and PE = -sum_i g . (m_i p_i + R_i h_i);
     only the mass + first-moment columns are nonzero (PE is independent of I).
     The floating-base PE itself carries ~1e-7 cross-library round-off (same as
     the energy bucket), so the pinocchio cross-check uses the `energy` bucket

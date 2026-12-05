@@ -143,12 +143,12 @@ class EmbeddedReference:
         return self.G(y).T @ np.asarray(vec_full, dtype=np.float64).reshape(-1)
 
     # ── dynamics ──────────────────────────────────────────────────────────
-    def inverse_dynamics(self, y, yd, ydd=None, GRAVITY=-9.81, f_ext=None):
+    def inverse_dynamics(self, y, yd, ydd=None, *, gravity=-9.81, f_ext=None):
         q = self.expand_q(y)
         qd = self.expand_qd(y, yd)
         # ydd = 0 is not qdd_full = 0: the followers accelerate by Gdot yd.
         qdd = self.gdot_yd(y, yd) if ydd is None else self.expand_qdd(y, yd, ydd)
-        c, v, a, f = self.full.inverse_dynamics(q, qd, qdd, GRAVITY, f_ext=f_ext)
+        c, v, a, f = self.full.inverse_dynamics(q, qd, qdd, gravity=gravity, f_ext=f_ext)
         reduced_force = self.reduce(y, c) + self.joint_dynamics_bias(y, yd)
         if ydd is not None and self.reduced is not None:
             # Armature belongs to independent reduced slots. It is not a
@@ -166,34 +166,34 @@ class EmbeddedReference:
     def minv(self, y, output_dense=True):
         return np.linalg.inv(self.crba(y))
 
-    def bias(self, y, yd, GRAVITY=-9.81, f_ext=None):
+    def bias(self, y, yd, *, gravity=-9.81, f_ext=None):
         """c_y = G^T rnea_full(F(y), G yd, Gdot yd)."""
         q = self.expand_q(y)
-        c, _, _, _ = self.full.inverse_dynamics(q, self.expand_qd(y, yd), self.gdot_yd(y, yd), GRAVITY, f_ext=f_ext)
+        c, _, _, _ = self.full.inverse_dynamics(q, self.expand_qd(y, yd), self.gdot_yd(y, yd), gravity=gravity, f_ext=f_ext)
         return self.reduce(y, c) + self.joint_dynamics_bias(y, yd)
 
-    def coriolis_matrix(self, y, yd, GRAVITY=-9.81):
+    def coriolis_matrix(self, y, yd):
         """C_y = G^T C_f G + G^T M_f Gdot, so that C_y yd + g_y is the bias
         (the follower accelerates by Gdot yd at ydd = 0) and
         C_y + C_y^T = d/dt M_y (the Pinocchio convention of C_f is kept)."""
         yd = np.asarray(yd, dtype=np.float64).reshape(-1)
         q = self.expand_q(y)
         G = self.G(y)
-        C = np.asarray(self.full.coriolis_matrix(q, G @ yd, GRAVITY), dtype=np.float64)
+        C = np.asarray(self.full.coriolis_matrix(q, G @ yd), dtype=np.float64)
         M = np.asarray(self.full.crba(q), dtype=np.float64)
         Gdot = np.zeros((self.nv_full, self.nv))
         for fvi, lrv, _, ald, _ in self._alphas(y):
             Gdot[fvi, lrv] = ald * yd[lrv]
         return G.T @ C @ G + G.T @ M @ Gdot
 
-    def forward_dynamics(self, y, yd, u, f_ext=None, GRAVITY=-9.81):
+    def forward_dynamics(self, y, yd, u, *, gravity=-9.81, f_ext=None):
         u = np.asarray(u, dtype=np.float64).reshape(-1)
-        return np.linalg.solve(self.crba(y), u - self.bias(y, yd, GRAVITY, f_ext))
+        return np.linalg.solve(self.crba(y), u - self.bias(y, yd, gravity=gravity, f_ext=f_ext))
 
-    def aba(self, y, yd, tau, f_ext=None, GRAVITY=-9.81):
-        return self.forward_dynamics(y, yd, tau, f_ext=f_ext, GRAVITY=GRAVITY)
+    def aba(self, y, yd, tau, *, gravity=-9.81, f_ext=None):
+        return self.forward_dynamics(y, yd, tau, f_ext=f_ext, gravity=gravity)
 
-    def inverse_dynamics_gradient(self, y, yd, ydd=None, GRAVITY=-9.81, f_ext=None):
+    def inverse_dynamics_gradient(self, y, yd, ydd=None, *, gravity=-9.81, f_ext=None):
         """[dtau_y/dy | dtau_y/dyd] (nv x 2nv) by the chain rule through the
         full tree's [dtau/dq | dtau/dqd] and M_full = dtau/dqdd."""
         y = np.asarray(y, dtype=np.float64).reshape(-1)
@@ -203,8 +203,8 @@ class EmbeddedReference:
         qd = self.expand_qd(y, yd)
         qdd = self.expand_qdd(y, yd, ydd)
         G = self.G(y)
-        c, _, _, _ = self.full.inverse_dynamics(q, qd, qdd, GRAVITY, f_ext=f_ext)
-        dc = np.asarray(self.full.inverse_dynamics_gradient(q, qd, qdd, GRAVITY, f_ext=f_ext), dtype=np.float64)
+        c, _, _, _ = self.full.inverse_dynamics(q, qd, qdd, gravity=gravity, f_ext=f_ext)
+        dc = np.asarray(self.full.inverse_dynamics_gradient(q, qd, qdd, gravity=gravity, f_ext=f_ext), dtype=np.float64)
         dc_dq, dc_dqd = dc[:, :self.nv_full], dc[:, self.nv_full:]
         M = np.asarray(self.full.crba(q), dtype=np.float64)
         # d q_full / d y = G (the follower's q is F and dF/dy = alpha at the leader slot)
@@ -298,9 +298,9 @@ class EmbeddedReference:
             d_y[k, k] += 2.0 * al * ald * b * yd[k] + np.sign(al) * ald * fr * s
         return d_y, d_yd
 
-    def forward_dynamics_gradient(self, y, yd, u, f_ext=None, GRAVITY=-9.81):
-        ydd = self.forward_dynamics(y, yd, u, f_ext=f_ext, GRAVITY=GRAVITY)
-        dc = self.inverse_dynamics_gradient(y, yd, ydd, GRAVITY, f_ext=f_ext)
+    def forward_dynamics_gradient(self, y, yd, u, *, gravity=-9.81, f_ext=None):
+        ydd = self.forward_dynamics(y, yd, u, f_ext=f_ext, gravity=gravity)
+        dc = self.inverse_dynamics_gradient(y, yd, ydd, gravity=gravity, f_ext=f_ext)
         dc_dy, dc_dyd = np.hsplit(dc, [self.nv])
         minv = self.minv(y)
         return (-minv @ dc_dy, -minv @ dc_dyd)
@@ -379,17 +379,17 @@ class EmbeddedReference:
                 da_dqdd @ G)
 
     # ── regressors and centroidal quantities ───────────────────────────────
-    def inverse_dynamics_regressor(self, y, yd, ydd, GRAVITY=-9.81):
+    def inverse_dynamics_regressor(self, y, yd, ydd, *, gravity=-9.81):
         """Y_y = G^T Y_f(F(y), G yd, G ydd + Gdot yd): tau_y = Y_y pi."""
         Y = np.asarray(self.full.inverse_dynamics_regressor(self.expand_q(y), self.expand_qd(y, yd),
-                                                            self.expand_qdd(y, yd, ydd), GRAVITY=GRAVITY), dtype=np.float64)
+                                                            self.expand_qdd(y, yd, ydd), gravity=gravity), dtype=np.float64)
         return self.G(y).T @ Y
 
     def kinetic_energy_regressor(self, y, yd):
         return self.full.kinetic_energy_regressor(self.expand_q(y), self.expand_qd(y, yd))
 
-    def potential_energy_regressor(self, y, GRAVITY=-9.81):
-        return self.full.potential_energy_regressor(self.expand_q(y), GRAVITY=GRAVITY)
+    def potential_energy_regressor(self, y, *, gravity=-9.81):
+        return self.full.potential_energy_regressor(self.expand_q(y), gravity=gravity)
 
     def com(self, y):
         return self.full.com(self.expand_q(y))
@@ -455,11 +455,11 @@ class EmbeddedReference:
             out[lrv, :, lrv] += ald * JT[fvi, :]
         return out
 
-    def generalized_gravity(self, y, GRAVITY=-9.81):
-        return self.reduce(y, self.full.generalized_gravity(self.expand_q(y), GRAVITY=GRAVITY))
+    def generalized_gravity(self, y, *, gravity=-9.81):
+        return self.reduce(y, self.full.generalized_gravity(self.expand_q(y), gravity=gravity))
 
-    def nonlinear_effects(self, y, yd, GRAVITY=-9.81):
-        return self.bias(y, yd, GRAVITY)
+    def nonlinear_effects(self, y, yd, *, gravity=-9.81, f_ext=None):
+        return self.bias(y, yd, gravity=gravity, f_ext=f_ext)
 
     def kinetic_energy(self, y, yd):
         energy = self.full.kinetic_energy(self.expand_q(y), self.expand_qd(y, yd))
@@ -468,11 +468,11 @@ class EmbeddedReference:
             energy += .5 * np.dot(self.reduced.armature, yd * yd)
         return energy
 
-    def potential_energy(self, y, GRAVITY=-9.81):
-        return self.full.potential_energy(self.expand_q(y), GRAVITY=GRAVITY)
+    def potential_energy(self, y, *, gravity=-9.81):
+        return self.full.potential_energy(self.expand_q(y), gravity=gravity)
 
-    def mechanical_energy(self, y, yd, GRAVITY=-9.81):
-        return self.kinetic_energy(y, yd) + self.potential_energy(y, GRAVITY)
+    def mechanical_energy(self, y, yd, *, gravity=-9.81):
+        return self.kinetic_energy(y, yd) + self.potential_energy(y, gravity=gravity)
 
     def osc_inertia(self, y, frame_name=None, reference_frame="LOCAL_WORLD_ALIGNED"):
         J = np.asarray(self.frame_jacobian(y, frame_name, reference_frame), dtype=np.float64)
