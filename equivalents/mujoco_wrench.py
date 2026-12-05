@@ -123,3 +123,47 @@ def integrator(ref, q, qd, u, dt, integrator_type="euler", *, wrench=None,
     accel_sum = sum(b * a for b, a in zip(b_list, qdd_list))
     vel_sum = sum(b * v for b, v in zip(b_list, qd_list))
     return np.concatenate([ref.integrate(q, dt * vel_sum), qd + dt * accel_sum])
+
+
+def link_wrench_dq(ref, q, xfrc):
+    """Derivative of :func:`xfrc_to_link_wrench` in the configuration tangent.
+
+    Returns ``(NB, 6, nv)``. A world-fixed vector seen from link ``i`` turns
+    against the link: ``d(R_i^T v)/dq_k = -w_ik x (R_i^T v)``, with ``w_ik`` the
+    angular part of column ``k`` of body ``i``'s Jacobian in its own frame.
+    """
+    NB = ref.robot.get_num_bodies()
+    nv = ref.robot.get_num_vel()
+    xfrc = _as_rows(xfrc, NB, "xfrc")
+    R, c = _link_frames(ref, q)
+    JT = np.asarray(ref.f_ext_jacobian_transpose(q), dtype=np.float64)
+    out = np.zeros((NB, 6, nv))
+    for i in range(NB):
+        f_l = R[i].T @ xfrc[i, :3]
+        t_l = R[i].T @ xfrc[i, 3:]
+        W = JT[:, 6 * i:6 * i + 3]          # (nv, 3): row k is w_ik
+        for k in range(nv):
+            df = -np.cross(W[k], f_l)
+            out[i, :3, k] = -np.cross(W[k], t_l) + np.cross(c[i], df)
+            out[i, 3:, k] = df
+    return out
+
+
+def inverse_dynamics_gradient(ref, q, qd, qdd, xfrc, GRAVITY=-9.81):
+    """``(dtau/dq, dtau/dqd)`` with ``xfrc`` held fixed in the world."""
+    nv = ref.robot.get_num_vel()
+    f = xfrc_to_link_wrench(ref, q, xfrc)
+    dq, dqd = np.hsplit(np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, GRAVITY, list(f))), [nv])
+    JT = np.asarray(ref.f_ext_jacobian_transpose(q))
+    df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
+    return dq - JT @ df, dqd
+
+
+def forward_dynamics_gradient(ref, q, qd, u, xfrc):
+    """``(dqdd/dq, dqdd/dqd)`` with ``xfrc`` held fixed in the world."""
+    nv = ref.robot.get_num_vel()
+    f = xfrc_to_link_wrench(ref, q, xfrc)
+    dq, dqd = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(f))
+    JT = np.asarray(ref.f_ext_jacobian_transpose(q))
+    df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
+    return np.asarray(dq) + np.asarray(ref.minv(q)) @ (JT @ df), np.asarray(dqd)

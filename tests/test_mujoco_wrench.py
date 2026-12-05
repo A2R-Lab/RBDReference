@@ -124,3 +124,36 @@ def test_link_convention_reproduces_the_reference_integrator(arm, kind):
     np.testing.assert_array_equal(got, ref.integrator(q, qd, u, 0.02, kind, f_ext=list(f)))
     with pytest.raises(ValueError):
         mw.link_wrench_at(ref, q, f, "world")
+
+
+def _central(fun, x, h=1e-6):
+    cols = []
+    for k in range(x.size):
+        e = np.zeros_like(x)
+        e[k] = h
+        cols.append((fun(x + e) - fun(x - e)) / (2 * h))
+    return np.stack(cols, axis=-1)
+
+
+def test_world_force_gradients_match_mujoco_differences(arm):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    xfrc = _transverse_world_force(len(rows))
+    want_q = _central(lambda x: _mj_accel(model, data, rows, x, qd, u, xfrc), q)
+    want_v = _central(lambda x: _mj_accel(model, data, rows, q, x, u, xfrc), qd)
+    got_q, got_v = mw.forward_dynamics_gradient(ref, q, qd, u, xfrc)
+    np.testing.assert_allclose(got_q, want_q, rtol=1e-6, atol=2e-6)
+    np.testing.assert_allclose(got_v, want_v, rtol=1e-6, atol=2e-6)
+    # Negative control: the link-constant gradient at the converted wrench.
+    link_q, _ = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    assert np.abs(link_q - want_q).max() > 1.0
+
+    qdd = _mj_accel(model, data, rows, q, qd, u, xfrc)
+
+    def tau(x):
+        f = mw.xfrc_to_link_wrench(ref, x, xfrc)
+        return np.asarray(ref.inverse_dynamics(x, qd, qdd, f_ext=list(f))[0])
+
+    id_q, _ = mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc)
+    np.testing.assert_allclose(id_q, _central(tau, q), rtol=1e-6, atol=2e-6)
+    np.testing.assert_allclose(tau(q), u, rtol=1e-9, atol=1e-9)
