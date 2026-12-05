@@ -1,0 +1,126 @@
+"""World-fixed MuJoCo wrenches on the reference: adapters and stage-wise integration.
+
+The oracle is MuJoCo itself: ``mj_forward`` with ``xfrc_applied`` gives the
+acceleration under a world-fixed force at any configuration, and the stage loop
+below is written out independently of the reference integrator.
+"""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+mujoco = pytest.importorskip("mujoco")
+
+from URDFParser import URDFParser
+from RBDReference import RBDReference
+from RBDReference.equivalents import mujoco_wrench as mw
+
+URDF = Path(__file__).resolve().parents[1] / "robot_assets" / "signed_axis_arm.urdf"
+STAGES = {
+    "midpoint": ([0.5], [0.0, 1.0]),
+    "trapezoidal": ([1.0], [0.5, 0.5]),
+    "rk4": ([0.5, 0.5, 1.0], [1 / 6, 2 / 6, 2 / 6, 1 / 6]),
+}
+
+
+@pytest.fixture(scope="module")
+def arm():
+    ref = RBDReference(URDFParser().parse(str(URDF), floating_base=False))
+    model = mujoco.MjModel.from_xml_path(str(URDF))
+    # The reference models rigid-body dynamics only. Remove what MuJoCo adds
+    # from the URDF: joint damping, friction loss, limits and contacts.
+    model.dof_damping[:] = 0.0
+    model.dof_frictionloss[:] = 0.0
+    model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)
+    data = mujoco.MjData(model)
+    NB = ref.robot.get_num_bodies()
+    names = [ref.robot.get_joint_by_id(j).get_child() for j in range(NB)]
+    rows = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in names]
+    assert min(rows) > 0, "every project body must map to a MuJoCo body"
+    return ref, model, data, rows
+
+
+def _state():
+    q = np.array([0.23, -0.32, 0.41, -0.12])
+    qd = np.array([1.7, -2.1, 2.4, -1.5])       # moving: the links turn within one step
+    u = np.array([0.37, -0.11, 0.56, -0.26])
+    return q, qd, u
+
+
+def _transverse_world_force(NB):
+    xfrc = np.zeros((NB, 6))
+    xfrc[-1, :3] = [0.0, 25.0, 0.0]             # world y on the last link
+    xfrc[1, :3] = [-9.0, 0.0, 4.0]
+    xfrc[2, 3:] = [0.0, 0.0, 1.5]               # a world torque as well
+    return xfrc
+
+
+def _mj_accel(model, data, rows, q, qd, u, xfrc):
+    data.qpos[:] = q
+    data.qvel[:] = qd
+    data.qfrc_applied[:] = u
+    data.xfrc_applied[:] = 0.0
+    for i, b in enumerate(rows):
+        data.xfrc_applied[b] = xfrc[i]
+    mujoco.mj_forward(model, data)
+    return data.qacc.copy()
+
+
+def _mj_step(model, data, rows, q, qd, u, xfrc, dt, kind):
+    c, b = STAGES[kind]
+    acc, vel = [_mj_accel(model, data, rows, q, qd, u, xfrc)], [qd]
+    for s in range(1, len(b)):
+        p_qd = qd + c[s - 1] * dt * acc[-1]
+        p_q = q + c[s - 1] * dt * vel[-1]
+        acc.append(_mj_accel(model, data, rows, p_q, p_qd, u, xfrc))
+        vel.append(p_qd)
+    return np.concatenate([q + dt * sum(w * v for w, v in zip(b, vel)),
+                           qd + dt * sum(w * a for w, a in zip(b, acc))])
+
+
+def test_models_agree_without_a_force(arm):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    want = _mj_accel(model, data, rows, q, qd, u, np.zeros((len(rows), 6)))
+    np.testing.assert_allclose(ref.forward_dynamics(q, qd, u), want, rtol=1e-9, atol=1e-9)
+
+
+def test_conversion_matches_mujoco_acceleration_and_round_trips(arm):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    xfrc = _transverse_world_force(len(rows))
+    f_link = mw.xfrc_to_link_wrench(ref, q, xfrc)
+    got = ref.forward_dynamics(q, qd, u, f_ext=list(f_link))
+    want = _mj_accel(model, data, rows, q, qd, u, xfrc)
+    assert np.abs(want - _mj_accel(model, data, rows, q, qd, u, 0 * xfrc)).max() > 1.0
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(mw.link_wrench_to_xfrc(ref, q, f_link), xfrc, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(mw.xfrc_to_link_wrench(ref, q, xfrc.reshape(-1)), f_link, rtol=0, atol=0)
+    with pytest.raises(ValueError):
+        mw.xfrc_to_link_wrench(ref, q, xfrc[:, :3])
+
+
+@pytest.mark.parametrize("kind", sorted(STAGES))
+def test_world_force_is_converted_at_every_stage(arm, kind):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    xfrc = _transverse_world_force(len(rows))
+    dt = 0.02
+    want = _mj_step(model, data, rows, q, qd, u, xfrc, dt, kind)
+    got = mw.integrator(ref, q, qd, u, dt, kind, wrench=xfrc)
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
+    # Negative control: converting once at the initial pose lets the load turn
+    # with the link and must miss by far more than the tolerance.
+    once = ref.integrator(q, qd, u, dt, kind, f_ext=list(mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    assert np.abs(once - want).max() > 1e-4
+
+
+@pytest.mark.parametrize("kind", ["euler", "semi_implicit_euler", "constant_acceleration", "midpoint", "trapezoidal", "rk4"])
+def test_link_convention_reproduces_the_reference_integrator(arm, kind):
+    ref, model, data, rows = arm
+    q, qd, u = _state()
+    f = np.random.default_rng(0).uniform(-3, 3, (len(rows), 6))
+    got = mw.integrator(ref, q, qd, u, 0.02, kind, wrench=f, wrench_convention="grid_link_origin")
+    np.testing.assert_array_equal(got, ref.integrator(q, qd, u, 0.02, kind, f_ext=list(f)))
+    with pytest.raises(ValueError):
+        mw.link_wrench_at(ref, q, f, "world")
