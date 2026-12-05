@@ -16,12 +16,32 @@ not agree under motion: a world-fixed force keeps its world direction while the
 link turns, so anything that evaluates dynamics at more than one configuration
 (a multistage integrator, a derivative in ``q``) must convert at each
 configuration.
+
+Joint damping and friction. MuJoCo applies the URDF's ``<dynamics damping>``
+and ``<dynamics friction>`` by default. ``RBDReference`` applies them only when
+built with ``use_joint_dynamics=True``, and its default is off (Pinocchio
+applies neither). To agree with MuJoCo, build the reference with
+:func:`mujoco_reference`, which turns them on. Two caveats remain. MuJoCo
+treats friction loss as a constraint and the reference as a ``sign`` (or
+``tanh``) torque: they agree for a moving joint and differ at rest, where
+MuJoCo holds the joint against a torque below the friction level and the
+reference lets it accelerate. And MuJoCo adds joint limits and contacts that
+the reference does not model.
 """
 from __future__ import annotations
 
 import numpy as np
 
 WRENCH_CONVENTIONS = ("grid_link_origin", "mujoco_world_com")
+
+
+def mujoco_reference(robot, **kwargs):
+    """An ``RBDReference`` whose dynamics match a MuJoCo model loaded from the
+    same URDF: joint damping and friction on. See the module note for the
+    friction caveat at rest."""
+    from RBDReference import RBDReference
+    kwargs.setdefault("use_joint_dynamics", True)
+    return RBDReference(robot, **kwargs)
 
 
 def _link_frames(ref, q):

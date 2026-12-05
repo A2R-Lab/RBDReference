@@ -29,7 +29,8 @@ def arm():
     # the reference is built with joint dynamics on and the model is used as
     # loaded. The test state keeps every joint moving: MuJoCo's friction loss is
     # a constraint that saturates to the reference's sign model away from rest.
-    ref = RBDReference(URDFParser().parse(str(URDF), floating_base=False), use_joint_dynamics=True)
+    ref = mw.mujoco_reference(URDFParser().parse(str(URDF), floating_base=False))
+    assert ref.use_joint_dynamics
     model = mujoco.MjModel.from_xml_path(str(URDF))
     assert model.dof_damping.min() > 0 and model.dof_frictionloss.min() > 0
     data = mujoco.MjData(model)
@@ -178,3 +179,27 @@ def test_world_force_second_order_correction(arm):
     assert np.abs(want).max() > 0.1
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=2e-6)
     np.testing.assert_allclose(got, got.transpose(0, 2, 1), rtol=0, atol=1e-12)
+
+
+def test_default_reference_omits_what_mujoco_applies(arm):
+    """The plain reference has joint dynamics off and must not match MuJoCo."""
+    _, model, data, rows = arm
+    plain = RBDReference(URDFParser().parse(str(URDF), floating_base=False))
+    q, qd, u = _state()
+    want = _mj_accel(model, data, rows, q, qd, u, np.zeros((len(rows), 6)))
+    assert np.abs(np.asarray(plain.forward_dynamics(q, qd, u)) - want).max() > 1.0
+
+
+def test_friction_models_differ_at_rest(arm):
+    """Documents the known difference: at rest, under a torque of half the
+    friction level beyond gravity compensation, MuJoCo's friction constraint
+    nearly holds the joints and the reference's sign model does not resist."""
+    ref, model, data, rows = arm
+    q, _, _ = _state()
+    zero = np.zeros_like(q)
+    hold = np.asarray(ref.inverse_dynamics(q, zero, zero)[0])
+    u = hold + 0.5 * model.dof_frictionloss
+    mj = _mj_accel(model, data, rows, q, zero, u, np.zeros((len(rows), 6)))
+    got = np.asarray(ref.forward_dynamics(q, zero, u))
+    assert np.abs(got).max() > 5.0
+    assert np.abs(mj).max() < 0.2 * np.abs(got).max()
