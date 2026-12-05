@@ -106,3 +106,56 @@ def test_world_force_derivatives(case):
     np.testing.assert_allclose(vq, second[:, nv:, :], rtol=0, atol=tol)
     link = ref.fdsva_so(q, qd, u, gravity=gravity, f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc))
     assert np.abs(np.asarray(link[0]) - second[:, :nv, :]).max() > 1e-3 * np.abs(second).max()
+
+
+def _plain(asset, floating):
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "robot_assets" / asset
+    robot = URDFParser().parse(str(path), floating_base=floating)
+    rng = np.random.default_rng(2)
+    q = rng.uniform(-1, 1, robot.get_num_pos())
+    if floating:
+        q[3:7] /= np.linalg.norm(q[3:7])
+    ref = RBDReference(robot)
+    nv, NB = robot.get_num_vel(), robot.get_num_bodies()
+    return ref, q, rng.uniform(-1, 1, nv), rng.uniform(-1, 1, nv), rng.uniform(-3, 3, (NB, 6))
+
+
+@pytest.fixture(params=["arm", "fetch_prismatic", "fr3_mimic", "arm_floating", "go2_floating",
+                        "spherical", "planar", "spherical_floating"])
+def two_routes(request):
+    rng = np.random.default_rng(326)
+    kind = request.param
+    if kind == "spherical":
+        robot, q = _grid("mixed_spherical_arm.urdf"), _q_mixed(rng)
+    elif kind == "planar":
+        robot = _grid("planar_arm.urdf")
+        q = rng.uniform(-0.7, 0.7, robot.get_num_pos())
+    elif kind == "spherical_floating":
+        robot = _grid_floating("mixed_spherical_arm.urdf")
+        q = np.concatenate([_ROOT, _q_mixed(rng)])
+    else:
+        asset, floating = {"arm": ("signed_axis_arm.urdf", False), "fetch_prismatic": ("fetch.urdf", False),
+                           "fr3_mimic": ("fr3.urdf", False), "arm_floating": ("signed_axis_arm.urdf", True),
+                           "go2_floating": ("go2.urdf", True)}[kind]
+        return _plain(asset, floating)
+    ref = RBDReference(robot)
+    nv, NB = robot.get_num_vel(), robot.get_num_bodies()
+    return ref, q, rng.uniform(-1, 1, nv), rng.uniform(-1, 1, nv), rng.uniform(-3, 3, (NB, 6))
+
+
+def test_world_frame_form_agrees_with_the_link_frame_route(two_routes):
+    """Two independent derivations of the same three quantities."""
+    ref, q, qd, qdd, xfrc = two_routes
+    nv = ref.robot.get_num_vel()
+    tau, C, H = mw.applied_force_world_form(ref, q, xfrc)
+    applied = np.asarray(ref.f_ext_jacobian_transpose(q)) @ mw.xfrc_to_link_wrench(ref, q, xfrc).reshape(-1)
+    np.testing.assert_allclose(tau, applied, rtol=0, atol=1e-12 * max(1.0, np.abs(applied).max()))
+    plain_q = np.hsplit(np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd)), [nv])[0]
+    first = plain_q - mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc)[0]
+    assert np.abs(first).max() > 0.1
+    np.testing.assert_allclose(C, first, rtol=0, atol=1e-9 * max(1.0, np.abs(first).max()))
+    second = np.asarray(ref.idsva_so(q, qd, qdd)[0]) - np.asarray(mw.idsva_so(ref, q, qd, qdd, xfrc)[0])
+    assert np.abs(second).max() > 0.1
+    np.testing.assert_allclose(H, second, rtol=0, atol=1e-9 * max(1.0, np.abs(second).max()))
+    np.testing.assert_array_equal(mw.applied_force_world_form(ref, q, xfrc, order=1)[1], C)

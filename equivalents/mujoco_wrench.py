@@ -340,3 +340,115 @@ def xfrc_to_mujoco(ref, mujoco_body_names, xfrc):
     raw = np.zeros((len(names), 6))
     raw[[names.index(n) for n in mine]] = xfrc
     return raw
+
+
+def _crm(s):
+    """Spatial motion cross product matrix for ``s = [angular; linear]``."""
+    def skew(a):
+        return np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+    out = np.zeros((6, 6))
+    out[:3, :3] = skew(s[:3])
+    out[3:, :3] = skew(s[3:])
+    out[3:, 3:] = skew(s[:3])
+    return out
+
+
+def applied_force_world_form(ref, q, xfrc, *, point=None, order=2):
+    """The generalized force of a world-fixed ``xfrc`` and its configuration
+    derivatives, written directly in the world frame.
+
+    Returns ``(tau_ext, C, H)`` with ``tau = ID - tau_ext``,
+    ``C[k, m] = d tau_ext[k] / dq_m`` and ``H[k, m, l] = d C[k, m] / dq_l`` in
+    the configuration tangent (``H`` is ``None`` for ``order=1``). This is an
+    independent derivation from the link-frame route used by the rest of this
+    module, and the form generated code is expected to emit. Spatial vectors
+    are ``[angular; linear]`` about the world origin:
+
+    * each joint column ``c`` on body ``b(c)`` has a world motion vector ``s_c``;
+    * ``W_c = sum_i [T_i + x_i x F_i ; F_i]`` over bodies at or below ``b(c)``;
+    * ``tau_c = s_c . W_c``;
+    * moving column ``m`` turns every column at or below it,
+      ``D_m s_c = crm(s_m) s_c``, and carries every point at or below it,
+      ``D_m x_i = w_m x x_i + v_m``. Forces and torques do not move.
+
+    Mimic joints share a tangent slot: columns are folded with their constant
+    multipliers. Polynomial couplings are not handled here.
+    """
+    robot = ref.robot
+    if getattr(ref, "_embedding", None) is not None:
+        raise NotImplementedError("applied_force_world_form does not handle coupled (embedded) robots")
+    nv, NB = robot.get_num_vel(), robot.get_num_bodies()
+    xfrc = _as_rows(xfrc, NB, "xfrc")
+    frames = ref._world_transforms(q)
+    R, c = _link_frames(ref, q, point)
+    JT = np.asarray(ref.f_ext_jacobian_transpose(q), dtype=np.float64)
+    p = [np.asarray(frames[i], dtype=np.float64)[:3, 3] for i in range(NB)]
+    x = [p[i] + R[i] @ c[i] for i in range(NB)]
+    above = []
+    for i in range(NB):
+        chain, j = set(), i
+        while j != -1:
+            chain.add(j)
+            j = robot.get_parent_id(j)
+        above.append(chain)
+
+    cols_body, cols_s, fold_rows = [], [], []
+    for b in range(NB):
+        alpha = float(ref._mimic_multiplier(b))
+        slots = robot.get_joint_index_v(b)
+        slots = list(slots) if isinstance(slots, (list, tuple, np.ndarray)) else [slots]
+        for k in slots:
+            local = JT[int(k), 6 * b:6 * b + 6] / alpha
+            w = R[b] @ local[:3]
+            cols_body.append(b)
+            cols_s.append(np.concatenate([w, R[b] @ local[3:] + np.cross(p[b], w)]))
+            row = np.zeros(nv)
+            row[int(k)] = alpha
+            fold_rows.append(row)
+    fold = np.array(fold_rows)                      # (columns, nv)
+    s = np.array(cols_s)
+    nc = len(cols_body)
+    F, T = xfrc[:, :3], xfrc[:, 3:]
+
+    def below(a, b):                               # column a's body at or below column b's
+        return cols_body[b] in above[cols_body[a]]
+
+    def d_s(a, m):
+        return _crm(s[m]) @ s[a] if below(a, m) else np.zeros(6)
+
+    def d_x(i, m):
+        return np.cross(s[m, :3], x[i]) + s[m, 3:] if cols_body[m] in above[i] else np.zeros(3)
+
+    W = np.zeros((nc, 6))
+    for a in range(nc):
+        for i in range(NB):
+            if cols_body[a] in above[i]:
+                W[a] += np.concatenate([T[i] + np.cross(x[i], F[i]), F[i]])
+
+    def d_W(a, m):
+        out = np.zeros(6)
+        for i in range(NB):
+            if cols_body[a] in above[i] and cols_body[m] in above[i]:
+                out[:3] += np.cross(d_x(i, m), F[i])
+        return out
+
+    tau = np.einsum('ac,ac->a', s, W)
+    dW = np.array([[d_W(a, m) for m in range(nc)] for a in range(nc)])
+    dS = np.array([[d_s(a, m) for m in range(nc)] for a in range(nc)])
+    C = np.einsum('amc,ac->am', dS, W) + np.einsum('ac,amc->am', s, dW)
+    tau_out = fold.T @ tau
+    C_out = fold.T @ C @ fold
+    if order == 1:
+        return tau_out, C_out, None
+    H = np.zeros((nc, nc, nc))
+    for a in range(nc):
+        for m in range(nc):
+            for l in range(nc):
+                dd_s = _crm(dS[m, l]) @ s[a] + _crm(s[m]) @ dS[a, l] if below(a, m) else np.zeros(6)
+                dd_W = np.zeros(3)
+                for i in range(NB):
+                    if cols_body[a] in above[i] and cols_body[m] in above[i]:
+                        moved = np.cross(dS[m, l, :3], x[i]) + np.cross(s[m, :3], d_x(i, l)) + dS[m, l, 3:]
+                        dd_W += np.cross(moved, F[i])
+                H[a, m, l] = dd_s @ W[a] + dS[a, m] @ dW[a, l] + dS[a, l] @ dW[a, m] + s[a, :3] @ dd_W
+    return tau_out, C_out, np.einsum('aml,ak,mj,li->kji', H, fold, fold, fold)
