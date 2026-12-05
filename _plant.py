@@ -23,6 +23,8 @@ decision the CUDA emit documents).
 
 import numpy as np
 
+from ._dynamics_common import butcher
+
 
 # Margin floors matching the CUDA `grid_plant_log_barrier*` helpers.
 _BARRIER_VALUE_FLOOR = 1e-10
@@ -223,7 +225,7 @@ class _PlantMixin:
         Fixed-base spherical joints instead retain their non-affine SO(3)
         blocks; fixed base does not imply an affine configuration space.
         """
-        self._integrator_butcher(integrator_type)
+        butcher(integrator_type)
         if integrator_type not in ("euler", "semi_implicit_euler"):
             raise NotImplementedError(
                 f"plant_step_hessian: integrator '{integrator_type}' not yet "

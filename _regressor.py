@@ -24,6 +24,8 @@ force sweep run with a 6x10 right-hand side instead of a 6x1 force.
 
 import numpy as np
 
+from ._embedding import _embedded
+
 
 # The 10 basis spatial-inertia derivatives dI/dpi_k in GRiD [angular; linear]
 # 6x6 order, for pi = [m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz].
@@ -99,6 +101,7 @@ class _RegressorMixin:
             Y[:, k] = dI @ a + crf @ (dI @ v)
         return Y
 
+    @_embedded
     def inverse_dynamics_regressor(self, q, qd, qdd, GRAVITY=-9.81):
         """Joint-torque regressor Y (nv x 10*NB) with tau = Y . pi.
 
@@ -108,8 +111,6 @@ class _RegressorMixin:
         S^T projection onto each ancestor DOF). The link param blocks are
         ordered by body id (column block i = link i's 10 params).
         """
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.inverse_dynamics_regressor(q, qd, qdd, GRAVITY)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         qdd = np.array(qdd, dtype=np.float64)

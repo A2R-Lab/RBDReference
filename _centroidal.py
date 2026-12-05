@@ -23,6 +23,8 @@ exactly Pinocchio's centroidal map definition, so it agrees to float64 rounding.
 
 import numpy as np
 
+from ._embedding import _embedded
+
 
 def _skew(p):
     return np.array(
@@ -161,13 +163,13 @@ class _CentroidalMixin:
         com = first_moment / m_total if m_total != 0.0 else first_moment
         return m_total, com
 
+    @_embedded
     def com(self, q):
         """Center-of-mass world position (3-vector)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.com(q)
         _m, com = self._total_mass_and_com(q)
         return com
 
+    @_embedded
     def jacobian_com(self, q):
         """CoM Jacobian J_com (3 x nv): d(p_com)/dv.
 
@@ -175,8 +177,6 @@ class _CentroidalMixin:
         link i's body Jacobian taken at the link's CoM. Equivalently the linear
         rows of the CMM A divided by M_total (used here, since A already carries
         the mass-weighted linear momentum)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.jacobian_com(q)
         A, _h, m_total = self._ccrba_core(q, np.zeros(self.robot.get_num_vel()))
         return A[:3, :] / m_total
 
@@ -217,13 +217,12 @@ class _CentroidalMixin:
         h = A @ qd
         return A, h, m_total
 
+    @_embedded
     def ccrba(self, q, qd):
         """Centroidal momentum matrix A (6 x nv) and momentum h = A qd (6,).
 
         Matches `pin.ccrba` (data.Ag, data.hg), ordered [linear; angular] at the
         CoM in a world-aligned frame."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.ccrba(q, qd)
         A, h, _m = self._ccrba_core(q, qd)
         return A, h
 
@@ -285,14 +284,13 @@ class _CentroidalMixin:
             A, _h, _m = self._ccrba_core(q, qdd, Xw=Xw)
         return A @ qdd + self._centroidal_bias(q, qd)
 
+    @_embedded
     def centroidal_momentum_time_variation(self, q, qd, qdd):
         """Centroidal-momentum rate `hdot = A(q) qdd + Adot(q,qd) qd` (6-vector,
         [linear; angular]). Matches `pin.computeCentroidalMomentumTimeVariation`.
 
         The `A qdd` term is exact (the value-layer CMM); the bias `Adot qd` is
         the FD-sourced `_centroidal_bias`."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.centroidal_momentum_time_variation(q, qd, qdd)
         return self._hdot_fast(q, qd, qdd)
 
     # ---- centroidal dynamics derivatives ----
@@ -499,6 +497,7 @@ class _CentroidalMixin:
             dA[:, :, m] = dA_fs[reorder, :]
         return dA
 
+    @_embedded
     def dccrba(self, q):
         """Configuration derivative of the CMM: the rank-3 tensor
 
@@ -518,8 +517,6 @@ class _CentroidalMixin:
         valid for fixed- and floating-base. Matches the FD tensor to ~1e-7 and
         both pinocchio contractions to ~1e-12 (relative ~1e-9 on big robots).
         See `dccrba_fd` for the finite-difference cross-check."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.dccrba(q)
         return self._dccrba_analytic(q)
 
     def dccrba_fd(self, q, fd_step=1e-5):
@@ -546,6 +543,7 @@ class _CentroidalMixin:
             ) / (12.0 * fd_step)
         return dA_dq
 
+    @_embedded
     def cmm_time_variation(self, q, qd):
         """Time derivative of the centroidal map, `Adot = dA(q(t))/dt` (6 x nv),
         in the Pinocchio centroidal convention ([linear; angular] at the CoM,
@@ -559,8 +557,6 @@ class _CentroidalMixin:
         `dccrba` contractions. `Adot @ qd == centroidal_bias` (the `Adot qd`
         term of `hdot`) and `Adot @ qdd + (Adot qd)` matches
         `centroidal_momentum_time_variation`."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.cmm_time_variation(q, qd)
         qd = np.asarray(qd, dtype=np.float64).reshape(-1)
         dA = self._dccrba_analytic(q)
         return np.einsum("abi,i->ab", dA, qd)

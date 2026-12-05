@@ -5,6 +5,8 @@ from typing import List, Mapping
 import numpy as np
 from bs4 import BeautifulSoup
 
+from .._dynamics_common import butcher, compose_fd_hessian, integrate_step
+
 
 def _snap_rpy_value_to_pi_grid(value, tolerance: float = 1e-5):
     """Snap a single rpy scalar to the nearest N*π/2 (|N| ≤ 4) within `tolerance`.
@@ -969,28 +971,10 @@ class PinocchioModelAdapter:
         if self.mimic_info is not None and not self.mimic_info.is_empty():
             qdd = self.aba(q, qd, u)
             qdd = np.asarray(qdd, dtype=np.float64)
-            d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.idsva_so_body_frame(q, qd, qdd)
+            id_blocks = self.idsva_so_body_frame(q, qd, qdd)
             Minv = self.minv(q)
-            fd_dq, fd_dqd = self.forward_dynamics_gradient(q, qd, u)
-            daba_dqdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                d2tau_dq
-                + np.einsum("ilk,lj->ijk", dM_dq, fd_dq)
-                + np.einsum("ilk,lj->ikj", dM_dq, fd_dq),
-            )
-            daba_dvdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                d2tau_dvdq + np.einsum("ilk,lj->ijk", dM_dq, fd_dqd),
-            )
-            daba_dvdv = -np.einsum("il,ljk->ijk", Minv, d2tau_dqd)
-            daba_dtdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                np.einsum("ilk,lj->ijk", dM_dq, Minv),
-            )
-            return daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq
+            fd_gradient = self.forward_dynamics_gradient(q, qd, u)
+            return compose_fd_hessian(Minv, id_blocks, fd_gradient)
 
         import pinocchio as pin
 
@@ -1004,29 +988,11 @@ class PinocchioModelAdapter:
         u_arr = np.asarray(u, dtype=np.float64)
         # Pinocchio ABA gives qdd and fills first-order derivatives.
         qdd = np.asarray(pin.aba(self.model, self.data, q_pin, qd_arr, u_arr), dtype=np.float64)
-        d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.idsva_so_body_frame(q, qd, qdd)
+        id_blocks = self.idsva_so_body_frame(q, qd, qdd)
         pin.computeMinverse(self.model, self.data, q_pin)
         Minv = normalize_matrix(np.array(self.data.Minv, dtype=np.float64, copy=True))
-        fd_dq, fd_dqd = self.forward_dynamics_gradient(q, qd, u)
-        daba_dqdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            d2tau_dq
-            + np.einsum("ilk,lj->ijk", dM_dq, fd_dq)
-            + np.einsum("ilk,lj->ikj", dM_dq, fd_dq),
-        )
-        daba_dvdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            d2tau_dvdq + np.einsum("ilk,lj->ijk", dM_dq, fd_dqd),
-        )
-        daba_dvdv = -np.einsum("il,ljk->ijk", Minv, d2tau_dqd)
-        daba_dtdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            np.einsum("ilk,lj->ijk", dM_dq, Minv),
-        )
-        return daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq
+        fd_gradient = self.forward_dynamics_gradient(q, qd, u)
+        return compose_fd_hessian(Minv, id_blocks, fd_gradient)
 
     def forward_dynamics_gradient(self, q, qd, u):
         import pinocchio as pin
@@ -1296,60 +1262,11 @@ class PinocchioModelAdapter:
             H[:, :, k] = (8.0 * d1 - d2) / (12.0 * h)
         return H
 
-    @staticmethod
-    def _butcher(integrator_type: str):
-        if integrator_type == "euler":
-            return [], [1.0]
-        if integrator_type in ("semi_implicit_euler", "constant_acceleration"):
-            return [], [1.0]
-        if integrator_type == "midpoint":
-            return [0.5], [0.0, 1.0]
-        if integrator_type == "trapezoidal":
-            return [1.0], [0.5, 0.5]
-        if integrator_type == "rk4":
-            return [0.5, 0.5, 1.0], [1.0 / 6.0, 2.0 / 6.0, 2.0 / 6.0, 1.0 / 6.0]
-        raise ValueError(f"Unknown integrator_type: {integrator_type}")
-
     def integrator(self, q, qd, u, dt, integrator_type: str = "euler"):
         """Pinocchio-backed integrator step. Uses `pin.integrate` for the
         Lie-group q update and `pin.aba` per stage for the qdd refinement.
         Output shape: nq + nv concatenated as [q_new, v_new]."""
-        c_list, b_list = self._butcher(integrator_type)
-        q = np.asarray(q, dtype=np.float64)
-        qd = np.asarray(qd, dtype=np.float64)
-        u = np.asarray(u, dtype=np.float64)
-        qdd1 = self.aba(q, qd, u)
-        if integrator_type == "euler":
-            q_new = self._pin_integrate(q, dt * qd)
-            v_new = qd + dt * qdd1
-            return np.concatenate([q_new, v_new])
-        if integrator_type == "semi_implicit_euler":
-            v_new = qd + dt * qdd1
-            q_new = self._pin_integrate(q, dt * v_new)
-            return np.concatenate([q_new, v_new])
-        if integrator_type == "constant_acceleration":
-            # Single-stage: v reads qdd Euler-style; q retracts the combined tangent
-            # dt*qd + 0.5*dt^2*qdd in ONE pin.integrate (SE(3) Lie retract for floating).
-            v_new = qd + dt * qdd1
-            q_new = self._pin_integrate(q, dt * qd + 0.5 * dt * dt * qdd1)
-            return np.concatenate([q_new, v_new])
-        N = len(b_list)
-        qdd_list = [qdd1]
-        qd_list = [qd]
-        prev_qdd = qdd1
-        for stage_idx in range(1, N):
-            c_prev = c_list[stage_idx - 1]
-            p_q = self._pin_integrate(q, c_prev * dt * qd_list[-1])
-            p_qd = qd + c_prev * dt * prev_qdd
-            stage_qdd = self.aba(p_q, p_qd, u)
-            qdd_list.append(stage_qdd)
-            qd_list.append(p_qd)
-            prev_qdd = stage_qdd
-        accel = sum(b * qdd for b, qdd in zip(b_list, qdd_list))
-        velocity = sum(b * v for b, v in zip(b_list, qd_list))
-        q_new = self._pin_integrate(q, dt * velocity)
-        v_new = qd + dt * accel
-        return np.concatenate([q_new, v_new])
+        return integrate_step(self._pin_integrate, self.aba, q, qd, u, dt, integrator_type)
 
     def integrator_gradient(self, q, qd, u, dt, integrator_type: str = "euler"):
         """Pinocchio-backed integrator gradient [A|B] of shape (2*nv, 3*nv).
@@ -1358,7 +1275,7 @@ class PinocchioModelAdapter:
         for the qdd partials. The chain rule across multi-stage variants
         mirrors the form in `RBDReference.integrator_gradient`.
         """
-        c_list, b_list = self._butcher(integrator_type)
+        c_list, b_list = butcher(integrator_type)
         q = np.asarray(q, dtype=np.float64)
         qd = np.asarray(qd, dtype=np.float64)
         u = np.asarray(u, dtype=np.float64)

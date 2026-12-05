@@ -26,7 +26,27 @@ differences through the chart.
 """
 from __future__ import annotations
 
+from functools import wraps
+from inspect import signature
+
 import numpy as np
+
+
+def _embedded(method):
+    """Dispatch a public reduced-coordinate call using its public argument names."""
+    parameters = signature(method)
+
+    @wraps(method)
+    def dispatch(self, *args, **kwargs):
+        embedding = getattr(self, "_embedding", None)
+        if embedding is None:
+            return method(self, *args, **kwargs)
+        # Public methods name positions q/qd, the projection calls them y/yd.
+        bound = parameters.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        return getattr(embedding, method.__name__)(*bound.args[1:], **bound.kwargs)
+
+    return dispatch
 
 
 class EmbeddedReference:
