@@ -29,12 +29,12 @@ def test_mixed_block_is_the_force_derivative_of_the_gradient(asset, floating):
     component gives the mixed block exactly, and the velocity block is fixed."""
     ref, q, qd, u, f0 = _case(asset, floating)
     H = ref.f_ext_gradient(q)["dqdd_dfext_dq"]
-    base = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(f0))
+    base = ref.forward_dynamics_gradient(q, qd, u, f_ext=f0)
     assert np.abs(H).max() > 1.0
     for c in range(f0.size):
         f1 = f0.copy()
         f1[c // 6, c % 6] += 1.0
-        step = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(f1))
+        step = ref.forward_dynamics_gradient(q, qd, u, f_ext=f1)
         np.testing.assert_allclose(step[0] - base[0], H[:, c, :], rtol=0, atol=1e-9 * np.abs(H).max())
         np.testing.assert_array_equal(step[1], base[1])
 

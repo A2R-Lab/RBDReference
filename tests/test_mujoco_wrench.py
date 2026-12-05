@@ -91,7 +91,7 @@ def test_conversion_matches_mujoco_acceleration_and_round_trips(arm):
     q, qd, u = _state()
     xfrc = _transverse_world_force(len(rows))
     f_link = mw.xfrc_to_link_wrench(ref, q, xfrc)
-    got = ref.forward_dynamics(q, qd, u, f_ext=list(f_link))
+    got = ref.forward_dynamics(q, qd, u, f_ext=f_link)
     want = _mj_accel(model, data, rows, q, qd, u, xfrc)
     assert np.abs(want - _mj_accel(model, data, rows, q, qd, u, 0 * xfrc)).max() > 1.0
     np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
@@ -112,7 +112,7 @@ def test_world_force_is_converted_at_every_stage(arm, kind):
     np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
     # Negative control: converting once at the initial pose lets the load turn
     # with the link and must miss by far more than the tolerance.
-    once = ref.integrator(q, qd, u, dt, kind, f_ext=list(mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    once = ref.integrator(q, qd, u, dt, kind, f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc))
     assert np.abs(once - want).max() > 1e-4
 
 
@@ -122,7 +122,7 @@ def test_link_convention_reproduces_the_reference_integrator(arm, kind):
     q, qd, u = _state()
     f = np.random.default_rng(0).uniform(-3, 3, (len(rows), 6))
     got = mw.integrator(ref, q, qd, u, 0.02, kind, wrench=f, wrench_convention="grid_link_origin")
-    np.testing.assert_array_equal(got, ref.integrator(q, qd, u, 0.02, kind, f_ext=list(f)))
+    np.testing.assert_array_equal(got, ref.integrator(q, qd, u, 0.02, kind, f_ext=f))
     with pytest.raises(ValueError):
         mw.link_wrench_at(ref, q, f, "world")
 
@@ -146,14 +146,14 @@ def test_world_force_gradients_match_mujoco_differences(arm):
     np.testing.assert_allclose(got_q, want_q, rtol=1e-6, atol=2e-6)
     np.testing.assert_allclose(got_v, want_v, rtol=1e-6, atol=2e-6)
     # Negative control: the link-constant gradient at the converted wrench.
-    link_q, _ = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(mw.xfrc_to_link_wrench(ref, q, xfrc)))
+    link_q, _ = ref.forward_dynamics_gradient(q, qd, u, f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc))
     assert np.abs(link_q - want_q).max() > 1.0
 
     qdd = _mj_accel(model, data, rows, q, qd, u, xfrc)
 
     def tau(x):
         f = mw.xfrc_to_link_wrench(ref, x, xfrc)
-        return np.asarray(ref.inverse_dynamics(x, qd, qdd, f_ext=list(f))[0])
+        return np.asarray(ref.inverse_dynamics(x, qd, qdd, f_ext=f)[0])
 
     id_q, _ = mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc)
     np.testing.assert_allclose(id_q, _central(tau, q), rtol=1e-6, atol=2e-6)
@@ -166,13 +166,13 @@ def test_world_force_second_order_correction(arm):
     nv = q.size
     qdd = np.array([0.4, -0.7, 0.2, 0.9])
     xfrc = _transverse_world_force(len(rows))
-    frozen = list(mw.xfrc_to_link_wrench(ref, q, xfrc))
+    frozen = mw.xfrc_to_link_wrench(ref, q, xfrc)
 
     def world(x):
         return mw.inverse_dynamics_gradient(ref, x, qd, qdd, xfrc)[0]
 
     def link(x):
-        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, -9.81, frozen)), [nv])[0]
+        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, f_ext=frozen)), [nv])[0]
 
     want = _central(world, q) - _central(link, q)
     got = mw.inverse_dynamics_hessian_correction(ref, q, xfrc)
@@ -216,7 +216,7 @@ def test_world_force_derivatives_on_a_floating_base(asset):
     q[3:7] /= np.linalg.norm(q[3:7])
     qd, qdd, u = (rng.uniform(-1, 1, nv) for _ in range(3))
     xfrc = rng.uniform(-3, 3, (NB, 6))
-    frozen = list(mw.xfrc_to_link_wrench(ref, q, xfrc))
+    frozen = mw.xfrc_to_link_wrench(ref, q, xfrc)
 
     def lie(fun, h=1e-6):
         cols = []
@@ -227,7 +227,7 @@ def test_world_force_derivatives_on_a_floating_base(asset):
         return np.stack(cols, axis=-1)
 
     def accel(x):
-        return np.asarray(ref.forward_dynamics(x, qd, u, f_ext=list(mw.xfrc_to_link_wrench(ref, x, xfrc))))
+        return np.asarray(ref.forward_dynamics(x, qd, u, f_ext=mw.xfrc_to_link_wrench(ref, x, xfrc)))
 
     want = lie(accel)
     got, _ = mw.forward_dynamics_gradient(ref, q, qd, u, xfrc)
@@ -237,10 +237,47 @@ def test_world_force_derivatives_on_a_floating_base(asset):
         return mw.inverse_dynamics_gradient(ref, x, qd, qdd, xfrc)[0]
 
     def link(x):
-        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, -9.81, frozen)), [nv])[0]
+        return np.hsplit(np.asarray(ref.inverse_dynamics_gradient(x, qd, qdd, f_ext=frozen)), [nv])[0]
 
     want2 = lie(world) - lie(link)
     got2 = mw.inverse_dynamics_hessian_correction(ref, q, xfrc)
     np.testing.assert_allclose(got2, want2, rtol=1e-6, atol=1e-6)
     # The root tangent directions do not commute: the block is not symmetric.
     assert np.abs(got2 - got2.transpose(0, 2, 1)).max() > 1.0
+
+
+@pytest.mark.parametrize("asset,floating", [("signed_axis_arm.urdf", False), ("fr3.urdf", False),
+                                            ("signed_axis_arm.urdf", True), ("go2.urdf", True)])
+def test_world_force_second_order_forward_dynamics(asset, floating):
+    """All of it together at non-default gravity: differences of the world-fixed
+    gradient against the composed second-order blocks. On a floating base the
+    configuration block is not symmetric, so its transpose must fail."""
+    gravity = -3.7
+    ref = RBDReference(URDFParser().parse(str(URDF.parent / asset), floating_base=floating))
+    rng = np.random.default_rng(6)
+    nq, nv, NB = ref.robot.get_num_pos(), ref.robot.get_num_vel(), ref.robot.get_num_bodies()
+    q = rng.uniform(-0.8, 0.8, nq)
+    if floating:
+        q[3:7] /= np.linalg.norm(q[3:7])
+    qd, u = rng.uniform(-1, 1, nv), rng.uniform(-1, 1, nv)
+    xfrc = rng.uniform(-3, 3, (NB, 6))
+
+    def grad(x):
+        return np.hstack(mw.forward_dynamics_gradient(ref, x, qd, u, xfrc, gravity=gravity))
+
+    h = 1e-6
+    want = np.zeros((nv, 2 * nv, nv))
+    for m in range(nv):
+        e = np.zeros(nv)
+        e[m] = h
+        want[:, :, m] = (grad(ref.integrate(q, e)) - grad(ref.integrate(q, -e))) / (2 * h)
+    qq, vq, vv, uq = mw.fdsva_so(ref, q, qd, u, xfrc, gravity=gravity)
+    tol = 1e-8 * np.abs(want).max()
+    np.testing.assert_allclose(qq, want[:, :nv, :], rtol=0, atol=tol)
+    np.testing.assert_allclose(vq, want[:, nv:, :], rtol=0, atol=tol)
+    link = ref.fdsva_so(q, qd, u, gravity=gravity, f_ext=mw.xfrc_to_link_wrench(ref, q, xfrc))
+    assert np.abs(link[0] - want[:, :nv, :]).max() > 0.1 * np.abs(want).max()
+    np.testing.assert_array_equal(vv, link[2])
+    np.testing.assert_array_equal(uq, link[3])
+    if floating:
+        assert np.abs(qq.transpose(0, 2, 1) - want[:, :nv, :]).max() > 0.1 * np.abs(want).max()

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .._dynamics_common import compose_fd_hessian, integrate_step
+
 WRENCH_CONVENTIONS = ("grid_link_origin", "mujoco_world_com")
 
 
@@ -107,42 +109,20 @@ def link_wrench_at(ref, q, wrench, wrench_convention):
     raise ValueError(f"wrench_convention must be one of {WRENCH_CONVENTIONS}, got {wrench_convention!r}")
 
 
-def integrator(ref, q, qd, u, dt, integrator_type="euler", *, wrench=None,
+def integrator(ref, q, qd, u, dt, integrator_type="euler", *, gravity=-9.81, wrench=None,
                wrench_convention="mujoco_world_com"):
     """One integration step with the wrench converted at every stage
     configuration, so a world-fixed force stays fixed in the world.
 
-    Same stage rule as ``RBDReference.integrator``. With
-    ``wrench_convention="grid_link_origin"`` it reproduces that method.
+    Uses the reference's own stage loop. With
+    ``wrench_convention="grid_link_origin"`` it reproduces
+    ``RBDReference.integrator``.
     """
-    c_list, b_list = ref._integrator_butcher(integrator_type)
-    q = np.asarray(q, dtype=np.float64)
-    qd = np.asarray(qd, dtype=np.float64)
-    u = np.asarray(u, dtype=np.float64)
-
-    def accel(q_s, qd_s):
+    def acceleration(q_s, qd_s, u_s):
         f = link_wrench_at(ref, q_s, wrench, wrench_convention)
-        f = None if f is None else list(f)
-        return np.asarray(ref.forward_dynamics(q_s, qd_s, u, f_ext=f)).reshape(-1)
+        return ref.forward_dynamics(q_s, qd_s, u_s, gravity=gravity, f_ext=f)
 
-    qdd1 = accel(q, qd)
-    if integrator_type == "euler":
-        return np.concatenate([ref.integrate(q, dt * qd), qd + dt * qdd1])
-    if integrator_type == "semi_implicit_euler":
-        v_new = qd + dt * qdd1
-        return np.concatenate([ref.integrate(q, dt * v_new), v_new])
-    if integrator_type == "constant_acceleration":
-        return np.concatenate([ref.integrate(q, dt * qd + 0.5 * dt * dt * qdd1), qd + dt * qdd1])
-    qdd_list, qd_list = [qdd1], [qd]
-    for stage in range(1, len(b_list)):
-        c_prev = c_list[stage - 1]
-        p_q = ref.integrate(q, c_prev * dt * qd_list[-1])
-        p_qd = qd + c_prev * dt * qdd_list[-1]
-        qdd_list.append(accel(p_q, p_qd))
-        qd_list.append(p_qd)
-    accel_sum = sum(b * a for b, a in zip(b_list, qdd_list))
-    vel_sum = sum(b * v for b, v in zip(b_list, qd_list))
-    return np.concatenate([ref.integrate(q, dt * vel_sum), qd + dt * accel_sum])
+    return integrate_step(ref.integrate, acceleration, q, qd, u, dt, integrator_type)
 
 
 def link_wrench_dq(ref, q, xfrc):
@@ -169,21 +149,21 @@ def link_wrench_dq(ref, q, xfrc):
     return out
 
 
-def inverse_dynamics_gradient(ref, q, qd, qdd, xfrc, GRAVITY=-9.81):
+def inverse_dynamics_gradient(ref, q, qd, qdd, xfrc, *, gravity=-9.81):
     """``(dtau/dq, dtau/dqd)`` with ``xfrc`` held fixed in the world."""
     nv = ref.robot.get_num_vel()
     f = xfrc_to_link_wrench(ref, q, xfrc)
-    dq, dqd = np.hsplit(np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, GRAVITY, list(f))), [nv])
+    dq, dqd = np.hsplit(np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, gravity=gravity, f_ext=f)), [nv])
     JT = np.asarray(ref.f_ext_jacobian_transpose(q))
     df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
     return dq - JT @ df, dqd
 
 
-def forward_dynamics_gradient(ref, q, qd, u, xfrc):
+def forward_dynamics_gradient(ref, q, qd, u, xfrc, *, gravity=-9.81):
     """``(dqdd/dq, dqdd/dqd)`` with ``xfrc`` held fixed in the world."""
     nv = ref.robot.get_num_vel()
     f = xfrc_to_link_wrench(ref, q, xfrc)
-    dq, dqd = ref.forward_dynamics_gradient(q, qd, u, f_ext=list(f))
+    dq, dqd = ref.forward_dynamics_gradient(q, qd, u, gravity=gravity, f_ext=f)
     JT = np.asarray(ref.f_ext_jacobian_transpose(q))
     df = link_wrench_dq(ref, q, xfrc).reshape(-1, nv)
     return np.asarray(dq) + np.asarray(ref.minv(q)) @ (JT @ df), np.asarray(dqd)
@@ -226,3 +206,22 @@ def inverse_dynamics_hessian_correction(ref, q, xfrc):
     d2f = link_wrench_d2q(ref, q, xfrc).reshape(-1, nv, nv)
     cross = np.einsum('ick,cm->ikm', dP, df)
     return -(cross + cross.transpose(0, 2, 1) + np.einsum('ic,ckm->ikm', P, d2f))
+
+
+def idsva_so(ref, q, qd, qdd, xfrc, *, gravity=-9.81):
+    """Second-order inverse dynamics with ``xfrc`` held fixed in the world, in
+    the reference's block order. Only the configuration block differs from the
+    link-constant result at the converted wrench."""
+    blocks = list(ref.idsva_so(q, qd, qdd, gravity=gravity, f_ext=xfrc_to_link_wrench(ref, q, xfrc)))
+    blocks[0] = np.asarray(blocks[0]) + inverse_dynamics_hessian_correction(ref, q, xfrc)
+    return tuple(blocks)
+
+
+def fdsva_so(ref, q, qd, u, xfrc, *, gravity=-9.81):
+    """Second-order forward dynamics with ``xfrc`` held fixed in the world."""
+    f = xfrc_to_link_wrench(ref, q, xfrc)
+    qdd = ref.forward_dynamics(q, qd, u, gravity=gravity, f_ext=f)
+    return compose_fd_hessian(
+        np.asarray(ref.minv(q)),
+        idsva_so(ref, q, qd, qdd, xfrc, gravity=gravity),
+        forward_dynamics_gradient(ref, q, qd, u, xfrc, gravity=gravity))

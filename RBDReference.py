@@ -3100,7 +3100,7 @@ class RBDReference(
         zero_v = np.zeros(nv, dtype=np.float64)
         dM_MinvJT = np.empty((nv, 6 * NB, nv), dtype=np.float64)
         for col in range(6 * NB):
-            grad = np.asarray(self.inverse_dynamics_gradient(q, zero_v, dqdd_dfext[:, col], 0.0))
+            grad = np.asarray(self.inverse_dynamics_gradient(q, zero_v, dqdd_dfext[:, col], gravity=0.0))
             dM_MinvJT[:, col, :] = grad[:, :nv]
         dqdd_dfext_dq = np.einsum('il,lck->ick', Minv, dJT_dq - dM_MinvJT)
 
