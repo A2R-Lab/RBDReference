@@ -280,7 +280,7 @@ class _RegressorMixin:
         reuses the existing minv + regressor; no new factorization (mirrors the
         CUDA emit `forward_dynamics_parameter_gradient` = −Minv·Y). Result is nv x 10*NB.
         """
-        qdd = self.forward_dynamics(q, qd, u)
+        qdd = self._forward_dynamics(q, qd, u, f_ext=None, gravity=GRAVITY)
         Y = np.asarray(
             self.inverse_dynamics_regressor(q, qd, qdd, GRAVITY=GRAVITY), dtype=np.float64
         )
