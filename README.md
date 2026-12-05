@@ -91,7 +91,10 @@ The current `trapezoidal` is explicit two-stage Heun. Midpoint and Heun have
 order two, and full-state RK4 has order four on Euclidean configurations.
 On floating/spherical rotational manifolds the base-point retractions generally
 give only order two, including RK4; this is not a Munthe-Kaas method.
-Spherical multi-stage gradients and multi-stage step Hessians are unsupported.
+Spherical multi-stage gradients are unsupported. When migrating calls to the
+keyword-only `gravity` and `f_ext` arguments, use `plant_step_hessian` only
+with `euler` or `semi_implicit_euler`. These are the two reference schemes
+with a step Hessian.
 Reference availability alone does not imply support on every GPU surface;
 consult [GRiD's support documentation](https://a2r-lab.github.io/GRiD/docs/user_guide/tutorials/cuda_support_status.html)
 for the generated kernels and bindings.

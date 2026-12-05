@@ -926,6 +926,11 @@ class PinocchioModelAdapter:
         C++ `ComputeRNEASecondOrderDerivatives`, in our nv-indexed Lie-tangent
         convention.
 
+        For a supplied link wrench or nondefault gravity, the load correction
+        to the configuration-configuration block is a finite difference of
+        Pinocchio’s first derivatives in the configuration tangent. The other
+        three blocks come directly from the native second-order calculation.
+
         Pinocchio's mixed tensor `d2tau_dqdv[i,j,k] = d2tau_i/(dq_j dv_k)` is
         transposed on axes (1,2) to match our `d2tau_dvdq[i,j,k] = d2tau_i/(dv_j dq_k)`.
 
