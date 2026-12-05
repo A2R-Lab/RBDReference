@@ -3064,6 +3064,13 @@ class RBDReference(
           ``dqdd_dfext``  =  M^{-1} J^T     (nv x 6*NB)   [section A.2]
           ``did_du_dfext_dq`` = -dJ^T/dq    (nv x 6*NB x nv)   [section A.3]
           ``did_du_dfext_dqd`` = 0          (nv x 6*NB x nv)   (q-only -> zero)
+          ``dqdd_dfext_dq`` = M^{-1} (dJ^T/dq - dM/dq M^{-1} J^T)   (nv x 6*NB x nv)
+
+        The last block is the mixed second derivative of forward dynamics in
+        the force and the configuration. Forward dynamics is affine in f_ext,
+        so its force-force block is zero, as are the mixed blocks with qd and u.
+        This holds for one evaluation of the dynamics; a multistage integrator
+        step is not affine in the force.
 
         ``J^T`` is the stacked spatial body-Jacobian transpose (local frame, all
         bodies) from ``f_ext_jacobian_transpose``. ``M^{-1}`` is ``minv``. The
@@ -3086,10 +3093,22 @@ class RBDReference(
         # Analytic dJ^T/dq (closed form, no FD) for fixed AND floating base.
         dJT_dq = self.f_ext_jacobian_transpose_dq(q)
 
+        # (dM/dq_k) a for each column a of M^{-1} J^T is the q-block of the
+        # inverse-dynamics gradient at zero velocity and zero gravity, where
+        # tau = M(q) a. This route also covers coupled (embedded) robots, which
+        # the second-order sweeps do not.
+        zero_v = np.zeros(nv, dtype=np.float64)
+        dM_MinvJT = np.empty((nv, 6 * NB, nv), dtype=np.float64)
+        for col in range(6 * NB):
+            grad = np.asarray(self.inverse_dynamics_gradient(q, zero_v, dqdd_dfext[:, col], 0.0))
+            dM_MinvJT[:, col, :] = grad[:, :nv]
+        dqdd_dfext_dq = np.einsum('il,lck->ick', Minv, dJT_dq - dM_MinvJT)
+
         return {
             "dtau_dfext": dtau_dfext,
             "dqdd_dfext": dqdd_dfext,
             "did_du_dfext_dq": -dJT_dq,
+            "dqdd_dfext_dq": dqdd_dfext_dq,
             "did_du_dfext_dqd": np.zeros((nv, 6 * NB, nv), dtype=np.float64),
         }
 
