@@ -341,3 +341,30 @@ def test_view_refuses_a_second_wrench():
         view.forward_dynamics(q, qd, u, f_ext=xfrc)
     with pytest.raises(ValueError):
         view.integrator(q, qd, u, 0.01, "rk4", f_ext=xfrc)
+
+
+def test_raw_xfrc_applied_rows_map_by_name(arm):
+    ref, model, data, rows = arm
+    names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in range(model.nbody)]
+    assert names[0] == "world" and model.nbody == len(rows) + 1
+    xfrc = _transverse_world_force(len(rows))
+    raw = mw.xfrc_to_mujoco(ref, names, xfrc)
+    assert raw.shape == (model.nbody, 6) and not raw[0].any()
+    np.testing.assert_array_equal(mw.xfrc_from_mujoco(ref, names, raw), xfrc)
+    # The raw array drives MuJoCo directly and matches the reference.
+    q, qd, u = _state()
+    data.qpos[:] = q
+    data.qvel[:] = qd
+    data.qfrc_applied[:] = u
+    data.xfrc_applied[:] = raw
+    mujoco.mj_forward(model, data)
+    got = mw.WorldWrenchView(ref, mw.xfrc_from_mujoco(ref, names, data.xfrc_applied)).forward_dynamics(q, qd, u)
+    np.testing.assert_allclose(got, data.qacc, rtol=1e-9, atol=1e-9)
+    on_world = raw.copy()
+    on_world[0, 2] = 1.0
+    with pytest.raises(ValueError, match="does not model"):
+        mw.xfrc_from_mujoco(ref, names, on_world)
+    with pytest.raises(ValueError, match="no body"):
+        mw.xfrc_from_mujoco(ref, names[:-1], raw[:-1])
+    with pytest.raises(ValueError, match="shape"):
+        mw.xfrc_from_mujoco(ref, names, raw[:, :3])

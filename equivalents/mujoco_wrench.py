@@ -285,3 +285,45 @@ class WorldWrenchView:
     def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         self._no_link_wrench(f_ext)
         return fdsva_so(self._ref, q, qd, u, self._xfrc, gravity=gravity)
+
+
+def project_body_names(ref):
+    """Link name of each project body, in project body order."""
+    return [ref.robot.get_joint_by_id(j).get_child() for j in range(ref.robot.get_num_bodies())]
+
+
+def xfrc_from_mujoco(ref, mujoco_body_names, xfrc_applied):
+    """Rows of a raw ``data.xfrc_applied`` reordered to project bodies.
+
+    ``mujoco_body_names`` lists the model's body names in MuJoCo body order
+    (row 0 is the world). Bodies are matched by link name. A project body that
+    MuJoCo does not have, or a nonzero wrench on a MuJoCo body the project does
+    not have (the world, or a link MuJoCo kept that the project merged), cannot
+    be represented and raises.
+    """
+    names = list(mujoco_body_names)
+    raw = np.asarray(xfrc_applied, dtype=np.float64)
+    if raw.shape != (len(names), 6):
+        raise ValueError(f"xfrc_applied must have shape ({len(names)}, 6), got {raw.shape}")
+    mine = project_body_names(ref)
+    missing = [n for n in mine if n not in names]
+    if missing:
+        raise ValueError(f"MuJoCo model has no body for project link(s) {missing}")
+    extra = [n for i, n in enumerate(names) if n not in mine and np.any(raw[i] != 0.0)]
+    if extra:
+        raise ValueError(f"nonzero xfrc_applied on bodies the project does not model: {extra}")
+    return raw[[names.index(n) for n in mine]].copy()
+
+
+def xfrc_to_mujoco(ref, mujoco_body_names, xfrc):
+    """Inverse of :func:`xfrc_from_mujoco`: a full ``(nbody, 6)`` array with zeros
+    on the rows the project does not model."""
+    names = list(mujoco_body_names)
+    mine = project_body_names(ref)
+    xfrc = _as_rows(xfrc, len(mine), "xfrc")
+    missing = [n for n in mine if n not in names]
+    if missing:
+        raise ValueError(f"MuJoCo model has no body for project link(s) {missing}")
+    raw = np.zeros((len(names), 6))
+    raw[[names.index(n) for n in mine]] = xfrc
+    return raw
