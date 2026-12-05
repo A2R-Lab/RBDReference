@@ -25,13 +25,13 @@ STAGES = {
 
 @pytest.fixture(scope="module")
 def arm():
-    ref = RBDReference(URDFParser().parse(str(URDF), floating_base=False))
+    # MuJoCo applies the URDF's joint damping and friction loss by default, so
+    # the reference is built with joint dynamics on and the model is used as
+    # loaded. The test state keeps every joint moving: MuJoCo's friction loss is
+    # a constraint that saturates to the reference's sign model away from rest.
+    ref = RBDReference(URDFParser().parse(str(URDF), floating_base=False), use_joint_dynamics=True)
     model = mujoco.MjModel.from_xml_path(str(URDF))
-    # The reference models rigid-body dynamics only. Remove what MuJoCo adds
-    # from the URDF: joint damping, friction loss, limits and contacts.
-    model.dof_damping[:] = 0.0
-    model.dof_frictionloss[:] = 0.0
-    model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)
+    assert model.dof_damping.min() > 0 and model.dof_frictionloss.min() > 0
     data = mujoco.MjData(model)
     NB = ref.robot.get_num_bodies()
     names = [ref.robot.get_joint_by_id(j).get_child() for j in range(NB)]
