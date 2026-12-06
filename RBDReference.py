@@ -4429,7 +4429,7 @@ class RBDReference(
 
         Returns
         -------
-        (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq) : tuple
+        (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq) : tuple
             Second-order derivatives of torques and inertia matrix.
         """
         if self._embedding is not None:
@@ -4733,7 +4733,7 @@ class RBDReference(
             d2tau_dq = d2tau_dq + self._floating_gravity_d2tau_dq_lie_direct(q, gravity=gravity)
 
         self._add_joint_dynamics_so_diag(d2tau_dqd, qd)
-        return d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq
+        return d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq
 
     def idsva_so_world_frame(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
         """Single-pass IDSVA-SO reference matching spatial_v2_extended's `ID_SO_derivatives.m`.
@@ -4748,7 +4748,7 @@ class RBDReference(
         Hessian natively — no separate gravity helper required.
 
         Output convention (matches `idsva_so`):
-            (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq), shape (n, n, n) each, with
+            (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq), shape (n, n, n) each, with
             d2tau_dvdq indexed [τ, qd, q].
 
         Equivalence with `idsva_so`:
@@ -4988,7 +4988,7 @@ class RBDReference(
             dM_dq = np.einsum('ia,ijk,jb,kc->abc', R, dM_dq, R, R, optimize=True)
 
         self._add_joint_dynamics_so_diag(d2tau_dqd, qd)
-        return d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq
+        return d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq
 
     def _add_joint_dynamics_so_diag(self, d2tau_dqd, qd):
         """Add the joint-dynamics second derivative to the qd-qd block in place.

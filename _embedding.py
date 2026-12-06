@@ -350,7 +350,7 @@ class EmbeddedReference:
         tau = self.full.inverse_dynamics(q, v, a, **loads)[0]
         jac = np.column_stack((self.full.inverse_dynamics_gradient(q, v, a, **loads),
                                self.full.crba(q)))
-        qq, vv, vq, aq = getattr(self.full, sweep)(q, v, a, **loads)
+        qq, vq, vv, aq = getattr(self.full, sweep)(q, v, a, **loads)
         m, n = self.nv_full, self.nv
         Q, V, A = slice(0, m), slice(m, 2*m), slice(2*m, 3*m)
         full_hess = np.zeros((m, 3*m, 3*m))
@@ -401,7 +401,7 @@ class EmbeddedReference:
             result[k, n+k, n+k] += abs(alpha)*friction*curvature
 
         pos, vel, acc = slice(0, n), slice(n, 2*n), slice(2*n, 3*n)
-        return result[:, pos, pos], result[:, vel, vel], result[:, vel, pos], result[:, acc, pos]
+        return result[:, pos, pos], result[:, vel, pos], result[:, vel, vel], result[:, acc, pos]
 
     def forward_dynamics_gradient(self, y, yd, u, *, gravity=-9.81, f_ext=None):
         ydd = self.forward_dynamics(y, yd, u, f_ext=f_ext, gravity=gravity)

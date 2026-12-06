@@ -65,7 +65,7 @@ def test_polynomial_hessian_through_reduced_chart(tmp_path, floating):
         dv = (ref.inverse_dynamics_gradient(y, v+e, a, **loads)
               - ref.inverse_dynamics_gradient(y, v-e, a, **loads)) / (2*h)
         dm = (ref.crba(plus) - ref.crba(minus)) / (2*h)
-        for slab, expected in zip(result, (dq[:,:len(v)], dv[:,len(v):], dq[:,len(v):], dm)):
+        for slab, expected in zip(result, (dq[:,:len(v)], dq[:,len(v):], dv[:,len(v):], dm)):
             np.testing.assert_allclose(slab[:,:,k], expected, atol=2e-7, rtol=2e-7)
 
 

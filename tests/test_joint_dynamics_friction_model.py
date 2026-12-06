@@ -144,7 +144,7 @@ def test_tanh_second_order_matches_finite_difference_of_gradient(name, floating)
     qdd = rng.standard_normal(nv)
     h = 1e-5
     for qd in _samples(rng, nv, _W):
-        _, d2tau_dqd, _, _ = ref.idsva_so(q, qd, qdd, gravity=-9.81)
+        _, _, d2tau_dqd, _ = ref.idsva_so(q, qd, qdd, gravity=-9.81)
         # d2tau[i, j, k] = d/dqd_k of dc_dqd[i, j]
         for k in range(nv):
             fd = _central(lambda v: np.asarray(ref.inverse_dynamics_gradient(q, v, qdd, gravity=-9.81))[:, nv:], qd, k, h)

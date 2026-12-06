@@ -66,7 +66,7 @@ def integrate_step(retract, acceleration, q, qd, u, dt, integrator_type, **loads
 
 def compose_fd_hessian(Minv, id_blocks, fd_gradient):
     """Implicit derivatives of M(q) qdd + bias(q, v) = u, in public block order."""
-    di2_dq, di2_dqd, di2_dvdq, dm_dq = id_blocks
+    di2_dq, di2_dvdq, di2_dqd, dm_dq = id_blocks
     fd_dq, fd_dqd = fd_gradient
     qq_rhs = (di2_dq + np.einsum('ilk,lj->ijk', dm_dq, fd_dq)
               + np.einsum('ilk,lj->ikj', dm_dq, fd_dq))

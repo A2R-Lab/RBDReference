@@ -922,7 +922,7 @@ class PinocchioModelAdapter:
         return (dtau_dq, dtau_dv)
 
     def idsva_so_body_frame(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
-        """Return (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq) from Pinocchio's
+        """Return (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq) from Pinocchio's
         C++ `ComputeRNEASecondOrderDerivatives`, in our nv-indexed Lie-tangent
         convention.
 
@@ -996,7 +996,7 @@ class PinocchioModelAdapter:
                     return load_jacobian(self._pin_integrate(q, multiplier * step))
                 d2tau_dq[:, :, k] += (8 * (displaced(1) - displaced(-1))
                                       - (displaced(2) - displaced(-2))) / (12 * h)
-        return (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq)
+        return (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq)
 
     @_with_gravity
     def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
