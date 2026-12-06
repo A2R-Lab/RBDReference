@@ -254,14 +254,22 @@ class WorldWrenchView:
       reference's own code with this view as ``self``, so every dynamics
       evaluation inside them, at every stage, goes through the entry points
       above.
+    * ``forward_dynamics_parameter_gradient``, ``forward_dynamics_armature_gradient``
+      and ``inverse_dynamics_fpass`` evaluate at one configuration without
+      differentiating in it; they receive the wrench converted there.
     * Everything else is the wrapped reference's own bound attribute and does
-      not see the load. ``generalized_gravity`` is plain gravity.
+      not see the load. Every public reference method that takes ``f_ext`` is
+      in one of the classes above; a test enforces it. ``generalized_gravity`` is plain gravity.
 
     ``f_ext_gradient`` is refused: its columns are link-frame force components.
     Use :meth:`xfrc_gradient` for columns in the world layout.
     """
 
     _COMPOSED = ("integrator", "integrator_gradient", "plant_step", "plant_step_gradient", "plant_step_hessian")
+    # Force-sensitive methods that evaluate at one configuration and do not
+    # differentiate in it: converting the wrench at that configuration is exact.
+    _CONVERTED = ("forward_dynamics_parameter_gradient", "forward_dynamics_armature_gradient",
+                  "inverse_dynamics_fpass")
 
     def __init__(self, ref, xfrc, *, point=None):
         self._ref = ref
@@ -278,6 +286,11 @@ class WorldWrenchView:
             func = getattr(attr, "__func__", None)
             if func is not None and getattr(attr, "__self__", None) is ref:
                 return func.__get__(self, type(self))
+        if name in self._CONVERTED:
+            def converted(q, *args, f_ext=None, **kwargs):
+                self._no_link_wrench(f_ext)
+                return attr(q, *args, f_ext=self._link(q), **kwargs)
+            return converted
         return attr
 
     @staticmethod

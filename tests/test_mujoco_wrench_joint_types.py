@@ -250,3 +250,32 @@ def test_world_layout_force_columns(viewed):
                                    atol=1e-9 * max(1.0, np.abs(grad["dqdd_dxfrc_dq"]).max()))
     # The link-layout columns are a different basis and must not be mistaken for these.
     assert np.abs(ref.f_ext_gradient(q)["dqdd_dfext"] - grad["dqdd_dxfrc"]).max() > 0.1
+
+
+def test_view_covers_every_force_taking_method():
+    """A reference method that takes ``f_ext`` and is not classified on the view
+    would silently run unloaded. Adding one must fail here until it is placed."""
+    import inspect
+    view = mw.WorldWrenchView
+    takes_force = {name for name in dir(RBDReference)
+                   if not name.startswith("_") and callable(getattr(RBDReference, name))
+                   and "f_ext" in inspect.signature(getattr(RBDReference, name)).parameters}
+    placed = set(view._COMPOSED) | set(view._CONVERTED) | {n for n in takes_force if n in view.__dict__}
+    assert takes_force - placed == set()
+    assert not (set(view._COMPOSED) & set(view._CONVERTED))
+
+
+def test_view_parameter_and_armature_gradients_see_the_load(viewed):
+    ref, view, q, qd, u, xfrc, point = viewed
+    g = -2.3
+    f = mw.xfrc_to_link_wrench(ref, q, xfrc, point=point)
+    for name in ("forward_dynamics_parameter_gradient", "forward_dynamics_armature_gradient"):
+        try:
+            loaded = np.asarray(getattr(ref, name)(q, qd, u, gravity=g, f_ext=f))
+        except (TypeError, NotImplementedError):
+            continue                                   # not offered for this robot
+        plain = np.asarray(getattr(ref, name)(q, qd, u, gravity=g))
+        assert np.abs(loaded - plain).max() > 1e-3     # the unloaded result is a real negative control
+        np.testing.assert_array_equal(getattr(view, name)(q, qd, u, gravity=g), loaded)
+        with pytest.raises(ValueError):
+            getattr(view, name)(q, qd, u, f_ext=f)
