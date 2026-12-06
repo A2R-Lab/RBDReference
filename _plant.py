@@ -413,11 +413,10 @@ class _PlantMixin:
         GN hess_x = nx x nx with the top-left nv x nv q-block = J_p^T diag(W) J_p,
         everything else zero (the W*r-weighted EE-Hessian term is dropped, GN).
 
-        Returns (value, grad_x (nx,), hess_x (nx, nx)).
+        Returns (value, grad_x (2*nv,), hess_x (2*nv, 2*nv)) on the state tangent.
         """
-        nq = self.robot.get_num_pos()
         nv = self.robot.get_num_vel()
-        nx = nq + nv
+        nx = 2 * nv
         target = self._ee_target_name(ee)
         W = np.asarray(W, dtype=np.float64).reshape(-1)
         p_des = np.asarray(p_des, dtype=np.float64).reshape(-1)
@@ -724,9 +723,8 @@ class _PlantMixin:
         Returns (value, grad_x (nx,) = [J_p^T a'(r); 0], GN hess_x (nx, nx) with the
         q-block J_p^T diag(a''(r)) J_p). The quadratic activation is ee_pos_cost.
         """
-        nq = self.robot.get_num_pos()
         nv = self.robot.get_num_vel()
-        nx = nq + nv
+        nx = 2 * nv
         target = self._ee_target_name(ee)
         p_des = np.asarray(p_des, dtype=np.float64).reshape(-1)
         pose = np.asarray(self.end_effector_pose(q, ee_joint_names=target)[0], dtype=np.float64).reshape(-1)
@@ -755,11 +753,10 @@ class _PlantMixin:
         The Gauss-Newton hessian drops the W*r-weighted CoM-Hessian term, the
         same ratified choice the CUDA emit documents (matches `ee_pos_cost`).
 
-        Returns (value, grad_x (nx,), hess_x (nx, nx)).
+        Returns (value, grad_x (2*nv,), hess_x (2*nv, 2*nv)) on the state tangent.
         """
-        nq = self.robot.get_num_pos()
         nv = self.robot.get_num_vel()
-        nx = nq + nv
+        nx = 2 * nv
         W = np.asarray(W, dtype=np.float64).reshape(-1)
         p_des = np.asarray(p_des, dtype=np.float64).reshape(-1)
 
