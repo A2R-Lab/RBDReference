@@ -457,7 +457,7 @@ def test_second_order_id_tensors_match_fd():
         ref_d2qd[:, :, k] = (gp[1] - gm[1]) / (2 * h)
     so = tuple(np.asarray(t) for t in ref.idsva_so(q, qd, qdd))
     dtdq, dtdqd = ad.inverse_dynamics_gradient(q, qd, qdd)
-    d2q, d2qd, cross, dM = mc.second_order_id_pin_to_mjx(
+    d2q, cross, d2qd, dM = mc.second_order_id_pin_to_mjx(
         so, dtdq, dtdqd, ad.crba(q), np.asarray(ad.inverse_dynamics(q, qd, qdd)), qd, qdd, R, L)
     assert np.abs(d2q - ref_d2q).max() < 1e-5
     assert np.abs(d2qd - ref_d2qd).max() < 1e-5

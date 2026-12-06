@@ -889,18 +889,18 @@ def second_order_id_pin_to_mjx(so_tensors, dtau_dq, dtau_dqd, M, tau_pin,
                                layout: FloatingRootLayout = FloatingRootLayout(), h=1e-30):
     """Transform ALL FOUR idsva_so tensors pin->mjx for MuJoCo-native parity.
 
-    ``so_tensors`` is the RBDReference/GRiD tuple ``(d2tau_dq, d2tau_dqd, d2tau_cross,
-    dM_dq)`` with ``d2tau_cross = di2_dvdq`` (``[i, qd, q]``). Returns the same
-    4-tuple in the mjx frame. The three genuine second derivatives are computed by
+    ``so_tensors`` is the public RBDReference/GRiD tuple ``(d2tau_dqdq, d2tau_dvdq,
+    d2tau_dvdv, dM_dq)``, the mixed block indexed ``[i, qd, q]``. Returns the same
+    4-tuple, in the same order, in the mjx frame. The three genuine second derivatives are computed by
     complex-step differentiating the validated first-order transform (no
     retract-curvature term needed -- it is a single derivative of the MuJoCo-matched
     first-order gradient); ``dM/dq`` uses its clean closed form. Validated to FD
     precision vs FD of the mjx first-order gradients and, on a matched model, vs
     FD-of-FD of ``mj_inverse``. Fixed base: returned unchanged.
     """
-    d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq = (np.asarray(t, dtype=np.float64) for t in so_tensors)
+    d2tau_dq, d2tau_cross, d2tau_dqd, dM_dq = (np.asarray(t, dtype=np.float64) for t in so_tensors)
     if not layout.floating:
-        return d2tau_dq.copy(), d2tau_dqd.copy(), d2tau_cross.copy(), dM_dq.copy()
+        return d2tau_dq.copy(), d2tau_cross.copy(), d2tau_dqd.copy(), dM_dq.copy()
     nv = d2tau_dq.shape[0]
     dtau_dq = np.asarray(dtau_dq, dtype=np.float64); dtau_dqd = np.asarray(dtau_dqd, dtype=np.float64)
     M = np.asarray(M, dtype=np.float64); tau_pin = np.asarray(tau_pin, dtype=np.float64)
@@ -941,7 +941,7 @@ def second_order_id_pin_to_mjx(so_tensors, dtau_dq, dtau_dqd, M, tau_pin,
             qd_pin + 1j * h * jvvk, qdd_pin + 1j * h * javk, R.astype(complex), layout)[1]
         d2qd[:, :, k] = np.imag(g1v) / h
     dM_mjx = dM_dq_pin_to_mjx(dM_dq, M, R, layout)
-    return d2q, d2qd, cross, dM_mjx
+    return d2q, cross, d2qd, dM_mjx
 
 
 def _fd_u_xi_jacobians(R, nv, layout):
