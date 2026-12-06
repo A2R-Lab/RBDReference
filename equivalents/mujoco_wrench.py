@@ -242,13 +242,26 @@ def fdsva_so(ref, q, qd, u, xfrc, *, gravity=-9.81, point=None):
 class WorldWrenchView:
     """The reference with one ``xfrc`` applied and held fixed in the world.
 
-    Every method of the wrapped reference is available. The dynamics entry
-    points below convert the wrench at the configuration they are evaluated at
-    and add the derivative of that conversion, so composed methods that call
-    them (``integrator``, ``integrator_gradient``, ``plant_step`` and its
-    derivatives) see a world-fixed load at every stage. The methods here take
-    ``gravity`` only; passing ``f_ext`` as well is an error.
+    Three kinds of attribute, kept explicit:
+
+    * Force-sensitive entry points are defined here with world-fixed
+      semantics: ``inverse_dynamics``, ``forward_dynamics``, ``aba``,
+      ``nonlinear_effects``, their gradients, and the second-order methods
+      (all three ``idsva_so`` names and ``fdsva_so``). They take ``gravity``
+      only; passing ``f_ext`` as well is an error.
+    * Compositions (``integrator``, ``integrator_gradient``, ``plant_step`` and
+      its gradient and Hessian) and the reference's private helpers run the
+      reference's own code with this view as ``self``, so every dynamics
+      evaluation inside them, at every stage, goes through the entry points
+      above.
+    * Everything else is the wrapped reference's own bound attribute and does
+      not see the load. ``generalized_gravity`` is plain gravity.
+
+    ``f_ext_gradient`` is refused: its columns are link-frame force components.
+    Use :meth:`xfrc_gradient` for columns in the world layout.
     """
+
+    _COMPOSED = ("integrator", "integrator_gradient", "plant_step", "plant_step_gradient", "plant_step_hessian")
 
     def __init__(self, ref, xfrc, *, point=None):
         self._ref = ref
@@ -256,10 +269,15 @@ class WorldWrenchView:
         self._point = point
 
     def __getattr__(self, name):
-        attr = getattr(self._ref, name)
-        func = getattr(attr, "__func__", None)
-        if func is not None and getattr(attr, "__self__", None) is self._ref:
-            return func.__get__(self, type(self))     # rebind so internal calls reach the overrides
+        ref = self.__dict__["_ref"]
+        attr = getattr(ref, name)
+        # Compositions, and the private helpers they call, run with this view as
+        # ``self`` so their dynamics evaluations reach the entry points above.
+        # Public methods not defined here stay bound to the reference.
+        if name in self._COMPOSED or (name.startswith("_") and not name.startswith("__")):
+            func = getattr(attr, "__func__", None)
+            if func is not None and getattr(attr, "__self__", None) is ref:
+                return func.__get__(self, type(self))
         return attr
 
     @staticmethod
@@ -282,6 +300,10 @@ class WorldWrenchView:
         self._no_link_wrench(f_ext)
         return self._ref.aba(q, qd, tau, gravity=gravity, f_ext=self._link(q))
 
+    def nonlinear_effects(self, q, qd, *, gravity=-9.81, f_ext=None):
+        self._no_link_wrench(f_ext)
+        return self._ref.nonlinear_effects(q, qd, gravity=gravity, f_ext=self._link(q))
+
     def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity=-9.81, f_ext=None):
         self._no_link_wrench(f_ext)
         qdd = np.zeros(self._ref.robot.get_num_vel()) if qdd is None else qdd
@@ -295,9 +317,52 @@ class WorldWrenchView:
         self._no_link_wrench(f_ext)
         return idsva_so(self._ref, q, qd, qdd, self._xfrc, gravity=gravity, point=self._point)
 
+    # The named sweeps return the same world-fixed blocks as the dispatcher.
+    idsva_so_body_frame = idsva_so
+    idsva_so_world_frame = idsva_so
+
     def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         self._no_link_wrench(f_ext)
         return fdsva_so(self._ref, q, qd, u, self._xfrc, gravity=gravity, point=self._point)
+
+    def f_ext_gradient(self, q):
+        raise ValueError("f_ext_gradient has link-frame force columns; use xfrc_gradient for world-layout columns")
+
+    def xfrc_gradient(self, q):
+        """Derivatives with respect to the world wrench, see :func:`xfrc_gradient`."""
+        return xfrc_gradient(self._ref, q, point=self._point)
+
+
+def link_wrench_map(ref, q, *, point=None):
+    """The linear map ``A(q)`` with ``f_link.ravel() = A @ xfrc.ravel()`` and its
+    configuration derivative ``dA[:, :, k]``, both block diagonal by body."""
+    NB, nv = ref.robot.get_num_bodies(), ref.robot.get_num_vel()
+    A = np.zeros((6 * NB, 6 * NB))
+    dA = np.zeros((6 * NB, 6 * NB, nv))
+    for col in range(6 * NB):
+        unit = np.zeros((NB, 6))
+        unit[col // 6, col % 6] = 1.0
+        A[:, col] = xfrc_to_link_wrench(ref, q, unit, point=point).reshape(-1)
+        dA[:, col, :] = link_wrench_dq(ref, q, unit, point=point).reshape(-1, nv)
+    return A, dA
+
+
+def xfrc_gradient(ref, q, *, point=None):
+    """Derivatives of the dynamics with respect to the world wrench ``xfrc``
+    (columns ordered body-major ``[force; torque]``, world-aligned, acting at
+    the centre of mass or ``point``):
+
+    * ``dtau_dxfrc``  ``= -J^T A``
+    * ``dqdd_dxfrc``  ``= Minv J^T A``
+    * ``dqdd_dxfrc_dq`` its configuration derivative with ``xfrc`` held fixed in
+      the world, ``(nv, 6*NB, nv)``.
+
+    The link-layout columns stay on ``RBDReference.f_ext_gradient``.
+    """
+    link = ref.f_ext_gradient(q)
+    A, dA = link_wrench_map(ref, q, point=point)
+    mixed = np.einsum('ick,cx->ixk', link["dqdd_dfext_dq"], A) + np.einsum('ic,cxk->ixk', link["dqdd_dfext"], dA)
+    return {"dtau_dxfrc": link["dtau_dfext"] @ A, "dqdd_dxfrc": link["dqdd_dfext"] @ A, "dqdd_dxfrc_dq": mixed}
 
 
 def project_body_names(ref):
@@ -371,8 +436,9 @@ def applied_force_world_form(ref, q, xfrc, *, point=None, order=2):
       ``D_m s_c = crm(s_m) s_c``, and carries every point at or below it,
       ``D_m x_i = w_m x x_i + v_m``. Forces and torques do not move.
 
-    Mimic joints share a tangent slot: columns are folded with their constant
-    multipliers. Polynomial couplings are not handled here.
+    Mimic joints share a tangent slot: each physical joint contributes its own
+    column, folded once with its constant multiplier (zero for a constant
+    follower). Polynomial couplings are not handled here.
     """
     robot = ref.robot
     if getattr(ref, "_embedding", None) is not None:
@@ -381,7 +447,6 @@ def applied_force_world_form(ref, q, xfrc, *, point=None, order=2):
     xfrc = _as_rows(xfrc, NB, "xfrc")
     frames = ref._world_transforms(q)
     R, c = _link_frames(ref, q, point)
-    JT = np.asarray(ref.f_ext_jacobian_transpose(q), dtype=np.float64)
     p = [np.asarray(frames[i], dtype=np.float64)[:3, 3] for i in range(NB)]
     x = [p[i] + R[i] @ c[i] for i in range(NB)]
     above = []
@@ -392,19 +457,29 @@ def applied_force_world_form(ref, q, xfrc, *, point=None, order=2):
             j = robot.get_parent_id(j)
         above.append(chain)
 
+    # One column per physical joint axis, from that joint's own motion subspace.
+    # (A row of the reduced Jacobian will not do: on a serial mimic chain it
+    # already sums every joint that shares the slot.) A follower with a zero
+    # multiplier keeps its column, folded with weight zero; its body and wrench
+    # stay in the subtree sums of its ancestors.
     cols_body, cols_s, fold_rows = [], [], []
     for b in range(NB):
         alpha = float(ref._mimic_multiplier(b))
         slots = robot.get_joint_index_v(b)
-        slots = list(slots) if isinstance(slots, (list, tuple, np.ndarray)) else [slots]
-        for k in slots:
-            local = JT[int(k), 6 * b:6 * b + 6] / alpha
-            w = R[b] @ local[:3]
+        slots = [int(k) for k in slots] if isinstance(slots, (list, tuple, np.ndarray)) else [int(slots)]
+        S = np.asarray(robot.get_S_by_id(b), dtype=np.float64)
+        S = S.reshape(-1, 1) if S.ndim == 1 else S
+        if S.shape[1] != len(slots):
+            raise NotImplementedError(f"joint {b}: {S.shape[1]} motion columns for {len(slots)} tangent slots")
+        for col, k in enumerate(slots):
+            w = R[b] @ S[:3, col]
             cols_body.append(b)
-            cols_s.append(np.concatenate([w, R[b] @ local[3:] + np.cross(p[b], w)]))
+            cols_s.append(np.concatenate([w, R[b] @ S[3:, col] + np.cross(p[b], w)]))
             row = np.zeros(nv)
-            row[int(k)] = alpha
+            row[k] = alpha
             fold_rows.append(row)
+    if not cols_body:
+        return np.zeros(nv), np.zeros((nv, nv)), (None if order == 1 else np.zeros((nv, nv, nv)))
     fold = np.array(fold_rows)                      # (columns, nv)
     s = np.array(cols_s)
     nc = len(cols_body)

@@ -3093,15 +3093,14 @@ class RBDReference(
         # Analytic dJ^T/dq (closed form, no FD) for fixed AND floating base.
         dJT_dq = self.f_ext_jacobian_transpose_dq(q)
 
-        # (dM/dq_k) a for each column a of M^{-1} J^T is the q-block of the
-        # inverse-dynamics gradient at zero velocity and zero gravity, where
-        # tau = M(q) a. This route also covers coupled (embedded) robots, which
-        # the second-order sweeps do not.
+        # dM/dq from nv inverse-dynamics gradients at zero velocity and zero
+        # gravity, one per unit acceleration, where tau = M(q) e_j. This route
+        # also covers coupled (embedded) robots. dM[i, j, k] = dM_ij/dq_k.
         zero_v = np.zeros(nv, dtype=np.float64)
-        dM_MinvJT = np.empty((nv, 6 * NB, nv), dtype=np.float64)
-        for col in range(6 * NB):
-            grad = np.asarray(self.inverse_dynamics_gradient(q, zero_v, dqdd_dfext[:, col], gravity=0.0))
-            dM_MinvJT[:, col, :] = grad[:, :nv]
+        dM = np.stack([
+            np.asarray(self.inverse_dynamics_gradient(q, zero_v, unit, gravity=0.0))[:, :nv]
+            for unit in np.eye(nv)], axis=1)
+        dM_MinvJT = np.einsum('ijk,jc->ick', dM, dqdd_dfext)
         dqdd_dfext_dq = np.einsum('il,lck->ick', Minv, dJT_dq - dM_MinvJT)
 
         return {

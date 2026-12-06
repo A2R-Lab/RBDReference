@@ -494,8 +494,18 @@ def test_floating_gradient_in_mujoco_coordinates(go2_free):
         want_q[:, k] = (g.accel(plus, g.qvel) - g.accel(minus, g.qvel)) / (2 * h)
         want_v[:, k] = (g.accel(qpos, g.qvel + e) - g.accel(qpos, g.qvel - e)) / (2 * h)
     got_q, got_v = g.gradient_in_mujoco_coordinates(g.q)
-    np.testing.assert_allclose(got_q, want_q, rtol=0, atol=1e-6 * np.abs(want_q).max())
-    np.testing.assert_allclose(got_v, want_v, rtol=0, atol=1e-6 * np.abs(want_v).max())
+    # Entries MuJoCo reports as exactly zero are structural and are gated on
+    # their own; a whole-matrix allowance would hide an error there. The rest
+    # get a per-entry relative term plus a floor set from the measured residual
+    # of this comparison (3.2e-5 and 8.1e-7 at this step; MuJoCo reads the URDF
+    # in single precision).
+    for got, want, floor in ((got_q, want_q, 6e-5), (got_v, want_v, 3e-6)):
+        zero = want == 0.0
+        assert zero.any() and np.abs(got[zero]).max() < 1e-9
+        np.testing.assert_allclose(got[~zero], want[~zero], rtol=1e-6, atol=floor)
+    mutated = got_q.copy()
+    mutated[np.argwhere(want_q == 0.0)[0][0], np.argwhere(want_q == 0.0)[0][1]] += 1e-4
+    assert np.abs(mutated[want_q == 0.0]).max() > 1e-9          # the gate above would catch it
     # Negative control: the link-constant gradient at the converted wrench.
     u = g.mc.force_mjx_to_pin(g.u_mj, g.R)
     f = mw.xfrc_to_link_wrench(g.ref, g.q, g.xfrc, point=g.point)

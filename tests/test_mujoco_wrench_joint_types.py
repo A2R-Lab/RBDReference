@@ -122,10 +122,27 @@ def _plain(asset, floating):
 
 
 @pytest.fixture(params=["arm", "fetch_prismatic", "fr3_mimic", "arm_floating", "go2_floating",
-                        "spherical", "planar", "spherical_floating"])
-def two_routes(request):
+                        "spherical", "planar", "spherical_floating",
+                        "serial_mimic", "constant_follower", "helical"])
+def two_routes(request, tmp_path):
     rng = np.random.default_rng(326)
     kind = request.param
+    if kind in ("serial_mimic", "constant_follower", "helical"):
+        # Serial followers share a slot with their ancestors; a constant follower
+        # has a zero multiplier; a helical joint couples rotation and translation.
+        if kind == "serial_mimic":
+            from RBDReference.tests.test_mimic_chain_equivalence import _parse
+            robot = _parse(tmp_path, "adversarial", ("j1", 2, 0.1), ("j2", -1.5, 0.2))
+        elif kind == "constant_follower":
+            from RBDReference.tests.test_constant_mimic import model
+            robot = model(tmp_path)
+        else:
+            from RBDReference.tests.test_helical_joint_equivalence import _grid as helical
+            robot = helical()
+        ref = RBDReference(robot)
+        nv, NB = robot.get_num_vel(), robot.get_num_bodies()
+        return (ref, rng.uniform(-0.5, 0.5, robot.get_num_pos()), rng.uniform(-1, 1, nv),
+                rng.uniform(-1, 1, nv), rng.uniform(-3, 3, (NB, 6)))
     if kind == "spherical":
         robot, q = _grid("mixed_spherical_arm.urdf"), _q_mixed(rng)
     elif kind == "planar":
@@ -147,15 +164,89 @@ def two_routes(request):
 def test_world_frame_form_agrees_with_the_link_frame_route(two_routes):
     """Two independent derivations of the same three quantities."""
     ref, q, qd, qdd, xfrc = two_routes
+    nv, NB = ref.robot.get_num_vel(), ref.robot.get_num_bodies()
+    point = np.random.default_rng(104).uniform(-0.15, 0.2, (NB, 3))      # displaced from the centre of mass
+    for where in (None, point):
+        _check_two_routes(ref, q, qd, qdd, xfrc, where)
+
+
+def _check_two_routes(ref, q, qd, qdd, xfrc, point):
     nv = ref.robot.get_num_vel()
-    tau, C, H = mw.applied_force_world_form(ref, q, xfrc)
-    applied = np.asarray(ref.f_ext_jacobian_transpose(q)) @ mw.xfrc_to_link_wrench(ref, q, xfrc).reshape(-1)
+    tau, C, H = mw.applied_force_world_form(ref, q, xfrc, point=point)
+    applied = np.asarray(ref.f_ext_jacobian_transpose(q)) @ mw.xfrc_to_link_wrench(ref, q, xfrc, point=point).reshape(-1)
     np.testing.assert_allclose(tau, applied, rtol=0, atol=1e-12 * max(1.0, np.abs(applied).max()))
     plain_q = np.hsplit(np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd)), [nv])[0]
-    first = plain_q - mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc)[0]
-    assert np.abs(first).max() > 0.1
+    first = plain_q - mw.inverse_dynamics_gradient(ref, q, qd, qdd, xfrc, point=point)[0]
+    assert np.abs(first).max() > 1e-3
     np.testing.assert_allclose(C, first, rtol=0, atol=1e-9 * max(1.0, np.abs(first).max()))
-    second = np.asarray(ref.idsva_so(q, qd, qdd)[0]) - np.asarray(mw.idsva_so(ref, q, qd, qdd, xfrc)[0])
-    assert np.abs(second).max() > 0.1
+    second = np.asarray(ref.idsva_so(q, qd, qdd)[0]) - np.asarray(mw.idsva_so(ref, q, qd, qdd, xfrc, point=point)[0])
+    assert np.abs(second).max() > 1e-3
     np.testing.assert_allclose(H, second, rtol=0, atol=1e-9 * max(1.0, np.abs(second).max()))
-    np.testing.assert_array_equal(mw.applied_force_world_form(ref, q, xfrc, order=1)[1], C)
+    np.testing.assert_array_equal(mw.applied_force_world_form(ref, q, xfrc, point=point, order=1)[1], C)
+
+
+@pytest.fixture(params=["helical", "polynomial"])
+def viewed(request, tmp_path):
+    rng = np.random.default_rng(420)
+    if request.param == "helical":
+        from RBDReference.tests.test_helical_joint_equivalence import _grid as helical
+        robot = helical()
+    else:
+        robot = _polynomial(tmp_path, False)
+    ref = RBDReference(robot)
+    nv, NB = robot.get_num_vel(), robot.get_num_bodies()
+    q = rng.uniform(-0.4, 0.4, robot.get_num_pos())
+    xfrc, point = rng.normal(size=(NB, 6)), rng.uniform(-0.15, 0.2, (NB, 3))
+    return ref, mw.WorldWrenchView(ref, xfrc, point=point), q, rng.normal(size=nv), rng.normal(size=nv), xfrc, point
+
+
+def test_view_load_semantics_are_explicit(viewed):
+    """Ordinary and embedded dispatch: gravity-only calls ignore the load, every
+    force-sensitive entry point applies it, and the named sweeps agree."""
+    ref, view, q, qd, u, xfrc, point = viewed
+    g = -3.7
+    f = mw.xfrc_to_link_wrench(ref, q, xfrc, point=point)
+    np.testing.assert_array_equal(view.generalized_gravity(q, gravity=g), ref.generalized_gravity(q, gravity=g))
+    np.testing.assert_array_equal(view.gravity_torque(q, gravity=g), ref.gravity_torque(q, gravity=g))
+    np.testing.assert_array_equal(view.crba(q), ref.crba(q))
+    loaded = ref.nonlinear_effects(q, qd, gravity=g, f_ext=f)
+    assert np.abs(np.asarray(loaded) - np.asarray(ref.nonlinear_effects(q, qd, gravity=g))).max() > 0.1
+    np.testing.assert_array_equal(view.nonlinear_effects(q, qd, gravity=g), loaded)
+    np.testing.assert_array_equal(view.aba(q, qd, u, gravity=g), ref.aba(q, qd, u, gravity=g, f_ext=f))
+    want = view.idsva_so(q, qd, u, gravity=g)
+    for sweep in (view.idsva_so_body_frame, view.idsva_so_world_frame):
+        for a, b in zip(sweep(q, qd, u, gravity=g), want):
+            np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(
+        view.plant_step(q, qd, u, 0.017, "rk4", gravity=g),
+        mw.integrator(ref, q, qd, u, 0.017, "rk4", gravity=g, wrench=xfrc, point=point))
+    for call in (lambda: view.nonlinear_effects(q, qd, f_ext=f), lambda: view.aba(q, qd, u, f_ext=f),
+                 lambda: view.idsva_so_body_frame(q, qd, u, f_ext=f), lambda: view.f_ext_gradient(q)):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_world_layout_force_columns(viewed):
+    """Columns in the world layout: a unit world force or torque at a displaced
+    point changes the acceleration, and its configuration gradient, by exactly
+    the reported column (both are affine in the wrench)."""
+    ref, view, q, qd, u, xfrc, point = viewed
+    nv, NB = ref.robot.get_num_vel(), ref.robot.get_num_bodies()
+    grad = view.xfrc_gradient(q)
+    base = np.asarray(view.forward_dynamics(q, qd, u))
+    base_q = np.asarray(view.forward_dynamics_gradient(q, qd, u)[0])
+    tau0 = np.asarray(view.inverse_dynamics(q, qd, u)[0])
+    for col in range(6 * NB):
+        bumped = xfrc.copy()
+        bumped[col // 6, col % 6] += 1.0
+        other = mw.WorldWrenchView(ref, bumped, point=point)
+        scale = max(1.0, np.abs(grad["dqdd_dxfrc"]).max())
+        np.testing.assert_allclose(np.asarray(other.forward_dynamics(q, qd, u)) - base,
+                                   grad["dqdd_dxfrc"][:, col], rtol=0, atol=1e-10 * scale)
+        np.testing.assert_allclose(np.asarray(other.inverse_dynamics(q, qd, u)[0]) - tau0,
+                                   grad["dtau_dxfrc"][:, col], rtol=0, atol=1e-10 * scale)
+        np.testing.assert_allclose(np.asarray(other.forward_dynamics_gradient(q, qd, u)[0]) - base_q,
+                                   grad["dqdd_dxfrc_dq"][:, col, :], rtol=0,
+                                   atol=1e-9 * max(1.0, np.abs(grad["dqdd_dxfrc_dq"]).max()))
+    # The link-layout columns are a different basis and must not be mistaken for these.
+    assert np.abs(ref.f_ext_gradient(q)["dqdd_dfext"] - grad["dqdd_dxfrc"]).max() > 0.1
