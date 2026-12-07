@@ -549,7 +549,7 @@ def test_second_order_fd_tensors_match_fd():
         gp = grads(q, v_mjx + e, uf_mjx); gm = grads(q, v_mjx - e, uf_mjx)
         ref_d2qd[:, :, k] = (gp[1] - gm[1]) / (2 * h)
         gp = grads(q, v_mjx, uf_mjx + e); gm = grads(q, v_mjx, uf_mjx - e)
-        ref_d2tdq[:, :, k] = (gp[0] - gm[0]) / (2 * h)
+        ref_d2tdq[:, k, :] = (gp[0] - gm[0]) / (2 * h)       # [output, force k, configuration]
     so = tuple(np.asarray(t) for t in ref.fdsva_so(q, qd, u))
     Minv = ad.minv(q); qdd_val = np.asarray(ad.forward_dynamics(q, qd, u))
     ddq, ddqd = ad.forward_dynamics_gradient(q, qd, u)

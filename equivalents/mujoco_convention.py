@@ -1032,7 +1032,7 @@ def second_order_fd_pin_to_mjx(so_tensors, dqdd_dq, dqdd_dqd, Minv, qdd_pin,
             dqdd_dq + 1j * h * du_dqdd_dq, dqdd_dqd.astype(complex),
             Minv.astype(complex), qdd_pin + 1j * h * du_qdd,
             qd_pin.astype(complex), u_pin + 1j * h * juuk, R.astype(complex), layout)[0]
-        d2tdq[:, :, k] = np.imag(g0u) / h
+        d2tdq[:, k, :] = np.imag(g0u) / h                          # [output, force k, configuration]
     return d2q, cross, d2qd, d2tdq
 
 
