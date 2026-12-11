@@ -47,18 +47,25 @@ quaternion is not a neutral configuration.
 
 | Algorithm | Signature |
 |---|---|
-| Inverse dynamics (RNEA / Recursive Newton-Euler Algorithm) | `(c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, GRAVITY=-9.81)` |
-| ABA (forward dynamics, articulated body) | `qdd = rbd.aba(q, qd, tau, f_ext=[], GRAVITY=-9.81)` |
+| Inverse dynamics (RNEA / Recursive Newton-Euler Algorithm) | `(c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, gravity=-9.81, f_ext=None)` |
+| ABA (forward dynamics, articulated body) | `qdd = rbd.aba(q, qd, tau, gravity=-9.81, f_ext=None)` |
 | CRBA (composite-rigid-body mass matrix) | `M = rbd.crba(q)` |
 | Minv (direct mass-matrix inverse) | `Minv = rbd.minv(q, output_dense=True)` |
-| Forward dynamics (Minv·(τ−c)) | `qdd = rbd.forward_dynamics(q, qd, u, f_ext=None)` |
-| Apply external forces (local-frame subtract) | `f_out = rbd.apply_external_forces(f_in, f_ext)` |
+| Forward dynamics (Minv·(τ−c)) | `qdd = rbd.forward_dynamics(q, qd, u, gravity=-9.81, f_ext=None)` |
+
+For one evaluation, pass `None`, a body-major `(NB, 6)` array, or its flat
+`6*NB` representation. Each row is torque followed by force at the link
+origin, expressed in that link’s frame. Use the keyword arguments `gravity`
+and `f_ext` on dynamics calls. Gravity is the signed acceleration along the
+world z axis. A link-frame wrench stays constant through differentiation and
+at every integrator stage. To migrate an empty force list, pass `None`.
+Replace per-body `None` entries with six zeros.
 
 ### Gradients
 
 | Algorithm | Signature |
 |---|---|
-| ∂(inverse dynamics)/∂(q, qd) | `dc_du = rbd.inverse_dynamics_gradient(q, qd, qdd=None, GRAVITY=-9.81)` returning `np.hstack((dc_dq, dc_dqd))` |
+| ∂(inverse dynamics)/∂(q, qd) | `dc_du = rbd.inverse_dynamics_gradient(q, qd, qdd=None, gravity=-9.81, f_ext=None)` returning `np.hstack((dc_dq, dc_dqd))` |
 | ∂forward-dynamics/∂(q, qd) | `(dqdd_dq, dqdd_dqd) = rbd.forward_dynamics_gradient(q, qd, u)` |
 | External-force gradients | `rbd.f_ext_gradient(q)` — analytic `∂τ/∂f_ext = −Jᵀ` and `∂q̈/∂f_ext = M⁻¹Jᵀ` per body |
 
@@ -84,7 +91,10 @@ The current `trapezoidal` is explicit two-stage Heun. Midpoint and Heun have
 order two, and full-state RK4 has order four on Euclidean configurations.
 On floating/spherical rotational manifolds the base-point retractions generally
 give only order two, including RK4; this is not a Munthe-Kaas method.
-Spherical multi-stage gradients and multi-stage step Hessians are unsupported.
+Spherical multi-stage gradients are unsupported. When migrating calls to the
+keyword-only `gravity` and `f_ext` arguments, use `plant_step_hessian` only
+with `euler` or `semi_implicit_euler`. These are the two reference schemes
+with a step Hessian.
 Reference availability alone does not imply support on every GPU surface;
 consult [GRiD's support documentation](https://a2r-lab.github.io/GRiD/docs/user_guide/tutorials/cuda_support_status.html)
 for the generated kernels and bindings.
@@ -111,8 +121,8 @@ full momentum residual Jacobian, not a frozen-configuration approximation.
 
 | Algorithm | Signature |
 |---|---|
-| Generalized gravity / nonlinear effects | `g = rbd.generalized_gravity(q, GRAVITY=-9.81)`, `c = rbd.nonlinear_effects(q, qd, GRAVITY=-9.81)` |
-| Kinetic / potential / mechanical energy | `rbd.kinetic_energy(q, qd)`, `rbd.potential_energy(q, GRAVITY=-9.81)`, `rbd.mechanical_energy(...)` |
+| Generalized gravity / nonlinear effects | `g = rbd.generalized_gravity(q, gravity=-9.81)`, `c = rbd.nonlinear_effects(q, qd, gravity=-9.81, f_ext=None)` |
+| Kinetic / potential / mechanical energy | `rbd.kinetic_energy(q, qd)`, `rbd.potential_energy(q, gravity=-9.81)`, `rbd.mechanical_energy(...)` |
 | Coriolis matrix `C(q,q̇)` | `C = rbd.coriolis_matrix(q, qd)` (with `C·q̇ + g = nonlinear_effects`) |
 | CoM + CoM Jacobian | `p_com = rbd.com(q)` returns `(3,)`; `J_com = rbd.jacobian_com(q)` returns `(3, nv)` |
 | CCRBA / centroidal momentum | `(A, h) = rbd.ccrba(q, qd)`, `rbd.centroidal_momentum(q, qd)` |
@@ -120,19 +130,19 @@ full momentum residual Jacobian, not a frozen-configuration approximation.
 | CMM time variation (Ȧ) | `Adot = rbd.cmm_time_variation(q, qd)` = `Σ_i (∂A/∂q_i)·q̇_i` |
 | Centroidal-momentum rate (ḣ) | `hdot = rbd.centroidal_momentum_time_variation(q, qd, qdd)` = `A·q̈ + Ȧ·q̇` (matches `pin.computeCentroidalMomentumTimeVariation`) |
 | Centroidal dynamics derivatives | `(dh_dq, dhdot_dq, dhdot_dv, dhdot_da) = rbd.centroidal_dynamics_derivatives(q, qd, qdd)` (matches `pin.computeCentroidalDynamicsDerivatives`) |
-| Inverse-dynamics regressor | `Y = rbd.inverse_dynamics_regressor(q, qd, qdd=None)` (`τ = Y·π`) |
+| Inverse-dynamics regressor | `Y = rbd.inverse_dynamics_regressor(q, qd, qdd)` (`τ = Y·π`) |
 | Regressor gradient (dY/dx) | `dY_dx = rbd.inverse_dynamics_regressor_gradient(q, qd, qdd)` with `dY_dx[c]·π == ∂τ/∂x[:,c]` |
 | ∂q̈/∂π (inertial-parameter gradient) | `dqdd_dpi = rbd.forward_dynamics_parameter_gradient(q, qd, u)` = `−M⁻¹·Y` |
-| Kinetic / potential energy regressors | `rbd.kinetic_energy_regressor(q, qd)`, `rbd.potential_energy_regressor(q, GRAVITY=-9.81)` (`E = y·π`, length `10·NB`) |
+| Kinetic / potential energy regressors | `rbd.kinetic_energy_regressor(q, qd)`, `rbd.potential_energy_regressor(q, gravity=-9.81)` (`E = y·π`, length `10·NB`) |
 | Plant / cost / barrier reference | `rbd.plant_step(...)` (+ gradient / hessian), quadratic state/input costs, `ee_pos_cost`, `com_cost`, `momentum_cost`, joint position/velocity/torque log-barriers |
 
 ### Second-order
 
 | Algorithm | Signature |
 |---|---|
-| IDSVA-SO (rank-3 ∂²τ tensors) | `(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq) = rbd.idsva_so_body_frame(q, qd, qdd, GRAVITY=-9.81)` |
-| IDSVA-SO world-frame (single-pass) | `(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq) = rbd.idsva_so_world_frame(q, qd, qdd, GRAVITY=-9.81)` |
-| FDSVA-SO (second-order forward dynamics) | `... = rbd.fdsva_so(q, qd, u, GRAVITY=-9.81)` |
+| IDSVA-SO (rank-3 ∂²τ tensors) | `(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq) = rbd.idsva_so_body_frame(q, qd, qdd, gravity=-9.81, f_ext=None)` |
+| IDSVA-SO world-frame (single-pass) | `(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq) = rbd.idsva_so_world_frame(q, qd, qdd, gravity=-9.81, f_ext=None)` |
+| FDSVA-SO (second-order forward dynamics) | `... = rbd.fdsva_so(q, qd, u, gravity=-9.81, f_ext=None)` |
 
 The two IDSVA-SO variants are mathematically equivalent — they differ only
 in **reference frame**:
@@ -150,11 +160,14 @@ benchmark results and their stated hardware and timing boundaries.
 ### Per-pass helpers
 
 Many algorithms also expose their internal passes (e.g. `inverse_dynamics_fpass`,
-`inverse_dynamics_bpass`, `minv_bpass`, `minv_fpass`,
+`inverse_dynamics_bpass`,
 `inverse_dynamics_gradient_fpass_dq` / `_dqd`,
 `inverse_dynamics_gradient_bpass_dq` / `_dqd`) for unit-testing accelerator port pieces
 independently. See `RBDReference.py` and the `_plant.py`, `_centroidal.py`,
 `_energy.py`, and `_regressor.py` mixins for full signatures and returns.
+
+Use `minv(q)` for the inverse inertia matrix. It selects the reduced-mass
+calculation for mimic joints.
 
 ## Joint-type support
 

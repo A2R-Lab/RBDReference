@@ -116,11 +116,11 @@ def test_tanh_gradient_matches_finite_difference(name, floating):
     qdd = rng.standard_normal(nv)
     h = 1e-6
     for qd in _samples(rng, nv, _W):
-        grad = np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, GRAVITY=-9.81))
+        grad = np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81))
         dqd_analytic = grad[:, nv:]
         fd = np.zeros((nv, nv))
         for k in range(nv):
-            fd[:, k] = _central(lambda v: ref.inverse_dynamics(q, v, qdd, GRAVITY=-9.81)[0], qd, k, h)
+            fd[:, k] = _central(lambda v: ref.inverse_dynamics(q, v, qdd, gravity=-9.81)[0], qd, k, h)
         err = np.max(np.abs(dqd_analytic - fd))
         assert err < 1e-5, f"{name} qd={qd}: dc_dqd analytic vs FD {err:.2e}"
         # forward-dynamics gradient follows by composition
@@ -144,10 +144,10 @@ def test_tanh_second_order_matches_finite_difference_of_gradient(name, floating)
     qdd = rng.standard_normal(nv)
     h = 1e-5
     for qd in _samples(rng, nv, _W):
-        _, d2tau_dqd, _, _ = ref.idsva_so(q, qd, qdd, GRAVITY=-9.81)
+        _, _, d2tau_dqd, _ = ref.idsva_so(q, qd, qdd, gravity=-9.81)
         # d2tau[i, j, k] = d/dqd_k of dc_dqd[i, j]
         for k in range(nv):
-            fd = _central(lambda v: np.asarray(ref.inverse_dynamics_gradient(q, v, qdd, GRAVITY=-9.81))[:, nv:], qd, k, h)
+            fd = _central(lambda v: np.asarray(ref.inverse_dynamics_gradient(q, v, qdd, gravity=-9.81))[:, nv:], qd, k, h)
             err = np.max(np.abs(d2tau_dqd[:, :, k] - fd)) / max(1.0, np.max(np.abs(fd)))
             assert err < 1e-4, f"{name} qd={qd} k={k}: d2tau_dqd vs FD of gradient {err:.2e}"
         if name == "fr3" and np.all(np.abs(qd) <= _W):
@@ -157,7 +157,7 @@ def test_tanh_second_order_matches_finite_difference_of_gradient(name, floating)
                 assert np.max(np.abs(so)) > 1.0
         # fdsva_so follows by composition: its qd-qd block against FD of the FD gradient
         u = rng.standard_normal(nv)
-        _, _, daba_dvdv, _ = ref.fdsva_so(q, qd, u, GRAVITY=-9.81)
+        _, _, daba_dvdv, _ = ref.fdsva_so(q, qd, u, gravity=-9.81)
         for k in range(nv):
             fd = _central(lambda v: ref.forward_dynamics_gradient(q, v, u)[1], qd, k, h)
             err = np.max(np.abs(daba_dvdv[:, :, k] - fd)) / max(1.0, np.max(np.abs(fd)))

@@ -457,7 +457,7 @@ def test_spherical_fdsva_so_matches_value_finite_difference(
         u = rng.uniform(-0.4, 0.4, nv)
 
         dqdq, dvdq, dvdv, dtdq = (np.asarray(t, dtype=np.float64)
-                                  for t in ref.fdsva_so(q, qd, u, GRAVITY=-9.81))
+                                  for t in ref.fdsva_so(q, qd, u, gravity=-9.81))
 
         # All four blocks must be finite and jk-symmetric (each is a clean second
         # partial wrt a single pair of scalar inputs).

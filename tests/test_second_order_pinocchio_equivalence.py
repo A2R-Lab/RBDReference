@@ -19,7 +19,7 @@ from RBDReference.tests.comparators import assert_close
 from RBDReference.tests.state_sampling import build_dynamics_samples
 
 
-_IDSVA_TENSOR_NAMES = ("d2tau_dq", "d2tau_dqd", "d2tau_dvdq", "dM_dq")
+_IDSVA_TENSOR_NAMES = ("d2tau_dq", "d2tau_dvdq", "d2tau_dqd", "dM_dq")
 _FDSVA_TENSOR_NAMES = ("daba_dqdq", "daba_dvdq", "daba_dvdv", "daba_dtdq")
 
 

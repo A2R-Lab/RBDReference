@@ -10,61 +10,59 @@ Pinocchio:
   - nonlinear_effects     vs pin.nonLinearEffects
   - coriolis_matrix       vs pin.computeCoriolisMatrix
 
-Sign convention: `GRAVITY` is the scalar gravity acceleration (default -9.81),
-matching `RBDReference.inverse_dynamics`. PE uses the gravity vector g = [0,0,GRAVITY] so
+Sign convention: `gravity` is the scalar gravity acceleration (default -9.81),
+matching `RBDReference.inverse_dynamics`. PE uses the gravity vector g = [0,0,gravity] so
 that `PE = -M_total * g . p_com` reproduces Pinocchio's potential energy.
 """
 
 import numpy as np
 
+from ._embedding import _embedded
+
 
 class _EnergyMixin:
     """Energy / generalized-gravity / Coriolis numpy reference."""
 
-    def generalized_gravity(self, q, GRAVITY=-9.81):
+    @_embedded
+    def generalized_gravity(self, q, *, gravity=-9.81):
         """g(q) = RNEA(q, 0, 0): the generalized gravity torque (size nv)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.generalized_gravity(q, GRAVITY)
         n = self.robot.get_num_vel()
         zero = np.zeros(n, dtype=np.float64)
-        c, _v, _a, _f = self.inverse_dynamics(q, zero, zero, GRAVITY=GRAVITY)
+        c, _v, _a, _f = self.inverse_dynamics(q, zero, zero, gravity=gravity)
         return np.asarray(c, dtype=np.float64).reshape(-1)
 
-    def nonlinear_effects(self, q, qd, GRAVITY=-9.81):
+    @_embedded
+    def nonlinear_effects(self, q, qd, *, gravity=-9.81, f_ext=None):
         """c(q, qd) = RNEA(q, qd, 0) = C(q,qd) qd + g(q) (size nv)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.nonlinear_effects(q, qd, GRAVITY)
         n = self.robot.get_num_vel()
         zero = np.zeros(n, dtype=np.float64)
-        c, _v, _a, _f = self.inverse_dynamics(q, qd, zero, GRAVITY=GRAVITY)
+        c, _v, _a, _f = self.inverse_dynamics(q, qd, zero, gravity=gravity, f_ext=f_ext)
         return np.asarray(c, dtype=np.float64).reshape(-1)
 
+    @_embedded
     def kinetic_energy(self, q, qd):
         """KE = 1/2 qd^T M(q) qd (M from CRBA)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.kinetic_energy(q, qd)
         qd = np.asarray(qd, dtype=np.float64).reshape(-1)
         M = np.asarray(self.crba(q), dtype=np.float64)
         return 0.5 * float(qd @ M @ qd)
 
-    def potential_energy(self, q, GRAVITY=-9.81):
-        """PE = -M_total * g . p_com, with g = [0, 0, GRAVITY].
+    @_embedded
+    def potential_energy(self, q, *, gravity=-9.81):
+        """PE = -M_total * g . p_com, with g = [0, 0, gravity].
 
         Matches Pinocchio's `computePotentialEnergy` (PE increases with height
         for the physical g < 0)."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.potential_energy(q, GRAVITY)
         m_total, com = self._total_mass_and_com(q)
-        g_vec = np.array([0.0, 0.0, GRAVITY], dtype=np.float64)
+        g_vec = np.array([0.0, 0.0, gravity], dtype=np.float64)
         return -float(m_total) * float(g_vec @ com)
 
-    def mechanical_energy(self, q, qd, GRAVITY=-9.81):
+    @_embedded
+    def mechanical_energy(self, q, qd, *, gravity=-9.81):
         """KE + PE."""
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.mechanical_energy(q, qd, GRAVITY)
-        return self.kinetic_energy(q, qd) + self.potential_energy(q, GRAVITY=GRAVITY)
+        return self.kinetic_energy(q, qd) + self.potential_energy(q, gravity=gravity)
 
-    def coriolis_matrix(self, q, qd, GRAVITY=-9.81):
+    @_embedded
+    def coriolis_matrix(self, q, qd):
         """Coriolis matrix C(q, qd) with C qd + g = nonlinear effects.
 
         A direct port of Pinocchio's ``computeCoriolisMatrix`` spatial recursion
@@ -98,8 +96,6 @@ class _EnergyMixin:
         root permutation is applied here (unlike CRBA, which assembles the root
         block with S = I and reorders by hand).
         """
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.coriolis_matrix(q, qd, GRAVITY)
         q = np.array(q, dtype=np.float64)
         qd = np.asarray(qd, dtype=np.float64).reshape(-1)
         NB = self.robot.get_num_bodies()

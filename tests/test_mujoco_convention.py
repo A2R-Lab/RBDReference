@@ -11,7 +11,7 @@ Two layers:
 * **Direct MuJoCo cross-check (skipped if ``mujoco`` absent)** -- on a minimal
   hand-authored floating model that is the SAME system as a matched MJCF, GRiD's
   transformed mass matrix / inverse-dynamics / forward-dynamics must equal
-  ``mj_fullM`` / ``mj_inverse`` / ``mj_forward`` to ~1e-12.
+  ``mj_mulM`` / ``mj_inverse`` / ``mj_forward`` to ~1e-12.
 
 The value transforms were confirmed against real MuJoCo to machine precision; the
 gradients are then validated as the derivative of those (MuJoCo-matched) values.
@@ -457,7 +457,7 @@ def test_second_order_id_tensors_match_fd():
         ref_d2qd[:, :, k] = (gp[1] - gm[1]) / (2 * h)
     so = tuple(np.asarray(t) for t in ref.idsva_so(q, qd, qdd))
     dtdq, dtdqd = ad.inverse_dynamics_gradient(q, qd, qdd)
-    d2q, d2qd, cross, dM = mc.second_order_id_pin_to_mjx(
+    d2q, cross, d2qd, dM = mc.second_order_id_pin_to_mjx(
         so, dtdq, dtdqd, ad.crba(q), np.asarray(ad.inverse_dynamics(q, qd, qdd)), qd, qdd, R, L)
     assert np.abs(d2q - ref_d2q).max() < 1e-5
     assert np.abs(d2qd - ref_d2qd).max() < 1e-5
@@ -549,7 +549,7 @@ def test_second_order_fd_tensors_match_fd():
         gp = grads(q, v_mjx + e, uf_mjx); gm = grads(q, v_mjx - e, uf_mjx)
         ref_d2qd[:, :, k] = (gp[1] - gm[1]) / (2 * h)
         gp = grads(q, v_mjx, uf_mjx + e); gm = grads(q, v_mjx, uf_mjx - e)
-        ref_d2tdq[:, :, k] = (gp[0] - gm[0]) / (2 * h)
+        ref_d2tdq[:, k, :] = (gp[0] - gm[0]) / (2 * h)       # [output, force k, configuration]
     so = tuple(np.asarray(t) for t in ref.fdsva_so(q, qd, u))
     Minv = ad.minv(q); qdd_val = np.asarray(ad.forward_dynamics(q, qd, u))
     ddq, ddqd = ad.forward_dynamics_gradient(q, qd, u)
@@ -782,9 +782,11 @@ def test_value_matches_real_mujoco(tmp_path):
     qd = rng.standard_normal(nv); qdd = rng.standard_normal(nv); u = rng.standard_normal(nv)
     R = mc.base_rotation(q_pin, L); q_mjx = mc.q_pin_to_mjx(q_pin, L)
 
-    # mass matrix vs mj_fullM
+    # Read every mass-matrix column through MuJoCo's public operator.
     d.qpos[:] = q_mjx; mujoco.mj_forward(m, d)
-    M_mj = np.zeros((nv, nv)); mujoco.mj_fullM(m, M_mj, d.qM)
+    M_mj = np.empty((nv, nv), order="F")  # each output column is contiguous
+    for j, unit in enumerate(np.eye(nv)):
+        mujoco.mj_mulM(m, d, M_mj[:, j], unit)
     M_grid = mc.mass_matrix_pin_to_mjx(np.asarray(ref.crba(q_pin)), R, L)
     assert np.abs(M_grid - M_mj).max() < 1e-9
 

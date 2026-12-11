@@ -1,9 +1,13 @@
+from copy import copy
+from functools import wraps
 import math
 from dataclasses import dataclass
 from typing import List, Mapping
 
 import numpy as np
 from bs4 import BeautifulSoup
+
+from .._dynamics_common import butcher, compose_fd_hessian, integrate_step
 
 
 def _snap_rpy_value_to_pi_grid(value, tolerance: float = 1e-5):
@@ -53,6 +57,7 @@ def _snap_urdf_rpy_to_pi_grid(urdf_text: str) -> str:
             changed = True
     return str(soup) if changed else urdf_text
 
+from .._forces import _coerce_f_ext
 from .conventions import (
     ConventionMismatch,
     MimicInfo,
@@ -66,6 +71,21 @@ from .conventions import (
     reduce_pinocchio_q_jacobian_to_project,
     normalize_vector,
 )
+
+
+def _with_gravity(method):
+    """Evaluate at the requested scalar gravity without changing another call's model."""
+    @wraps(method)
+    def evaluate(self, *args, gravity=-9.81, **kwargs):
+        if not np.array_equal(self.model.gravity.linear, [0., 0., gravity]):
+            local = copy(self)
+            local.model = self.model.copy()
+            local.model.gravity.linear = np.array([0., 0., gravity])
+            local.data = local.model.createData()
+            self = local
+        return method(self, *args, gravity=gravity, **kwargs)
+
+    return evaluate
 
 
 @dataclass
@@ -332,26 +352,16 @@ class PinocchioModelAdapter:
         body's LOCAL frame, ordered [angular(n); linear(f)] -- the SAME layout
         the project subtracts as `f[:, i] -= f_ext[i]`. The returned
         `std::vector<Force>` is indexed by pinocchio joint id (entry 0 is the
-        universe joint, always zero) and is the NEGATED force, because
-        pinocchio's `rnea(..., fext)` / `aba(..., fext)` / `computeRNEADerivatives
-        (..., fext)` ADD `fext` to the joint force (`f_i -= fext_i` in their
-        ID convention is expressed by passing the force with pinocchio's sign),
-        whereas the project SUBTRACTS f_ext. Concretely pinocchio computes
-        `tau = RNEA - J^T fext`, i.e. it subtracts the *applied* external
-        wrench; to make project `f -= f_ext` match, we pass `fext_pin = f_ext`
-        directly (pinocchio's Force is [linear; angular], so we also reorder
-        the 6-vector from the project's [angular; linear]).
-
-        Returns None when f_ext is empty (caller uses the no-fext pin entry so
-        the no-fext path stays byte-identical).
+        universe joint, always zero). The applied force has the same sign in
+        both conventions. Pinocchio takes linear components before angular.
         """
         import pinocchio as pin
 
         if f_ext is None:
             return None
-        f_ext = list(f_ext)
-        if len(f_ext) == 0:
-            return None
+        prefix = self._floating_prefix_v()
+        names = self.scalar_joint_names
+        f_ext = _coerce_f_ext(f_ext, len(names) + int(bool(prefix)))
 
         njoints = int(self.model.njoints)
         forces = pin.StdVec_Force()
@@ -366,14 +376,7 @@ class PinocchioModelAdapter:
         # `project_scalar_joint_names` list used here before 2026-10-20 shifted
         # every body after a mid-chain mimic joint onto its neighbour's wrench on
         # h1_2 and dropped the mimic bodies' wrenches on every mimic robot.
-        prefix = self._floating_prefix_v()
-        names = self.scalar_joint_names
         for body_id, fe in enumerate(f_ext):
-            if fe is None:
-                continue
-            fe = np.asarray(fe, dtype=np.float64).reshape(-1)
-            if fe.shape[0] != 6:
-                continue
             # Project layout: [angular(n) x3; linear(f) x3].
             # pinocchio Force ctor takes (linear, angular).
             angular = fe[0:3]
@@ -415,7 +418,8 @@ class PinocchioModelAdapter:
             if getattr(self, "_native_mimic_model", None) is not None:
                 self._native_mimic_model.armature = a
 
-    def inverse_dynamics(self, q, qd, qdd, f_ext=None):
+    @_with_gravity
+    def inverse_dynamics(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
@@ -428,7 +432,8 @@ class PinocchioModelAdapter:
             tau = pin.rnea(self.model, self.data, q_pin, qd_pin, qdd_pin, fext)
         return normalize_vector(self._reduce_pin_v_to_project(np.asarray(tau, dtype=np.float64)))
 
-    def aba(self, q, qd, tau, f_ext=None):
+    @_with_gravity
+    def aba(self, q, qd, tau, *, gravity=-9.81, f_ext=None):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
@@ -456,7 +461,7 @@ class PinocchioModelAdapter:
             nv_proj = qd_proj.shape[0]
             # External forces enter the reduced-model bias only (mass matrix is
             # f_ext-independent), so thread f_ext into the rnea bias call.
-            bias = self.inverse_dynamics(q, qd_proj, np.zeros(nv_proj), f_ext=f_ext)
+            bias = self.inverse_dynamics(q, qd_proj, np.zeros(nv_proj), f_ext=f_ext, gravity=gravity)
             mass = self.minv(q)
             return normalize_vector(mass @ (tau_proj - bias))
         tau_pin = self._expand_project_v_to_pin(np.asarray(tau, dtype=np.float64))
@@ -467,8 +472,8 @@ class PinocchioModelAdapter:
             qdd = pin.aba(self.model, self.data, q_pin, qd_pin, tau_pin, fext)
         return normalize_vector(self._reduce_pin_v_to_project(np.asarray(qdd, dtype=np.float64)))
 
-    def forward_dynamics(self, q, qd, u):
-        return self.aba(q, qd, u)
+    def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+        return self.aba(q, qd, u, gravity=gravity, f_ext=f_ext)
 
     def minv(self, q):
         import pinocchio as pin
@@ -626,18 +631,22 @@ class PinocchioModelAdapter:
 
     # ----- Energy / generalized gravity / Coriolis -----
 
-    def generalized_gravity(self, q):
+    @_with_gravity
+    def generalized_gravity(self, q, *, gravity=-9.81):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
         g = pin.computeGeneralizedGravity(self.model, self.data, q_pin)
         return normalize_vector(self._reduce_pin_v_to_project(np.asarray(g, dtype=np.float64)))
 
-    def nonlinear_effects(self, q, qd):
+    @_with_gravity
+    def nonlinear_effects(self, q, qd, *, gravity=-9.81, f_ext=None):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
         qd_pin = self._expand_project_v_to_pin(np.asarray(qd, dtype=np.float64))
+        if f_ext is not None:
+            return self.inverse_dynamics(q, qd, np.zeros_like(qd), gravity=gravity, f_ext=f_ext)
         c = pin.nonLinearEffects(self.model, self.data, q_pin, qd_pin)
         return normalize_vector(self._reduce_pin_v_to_project(np.asarray(c, dtype=np.float64)))
 
@@ -648,13 +657,15 @@ class PinocchioModelAdapter:
         qd_pin = self._expand_project_v_to_pin(np.asarray(qd, dtype=np.float64))
         return float(pin.computeKineticEnergy(self.model, self.data, q_pin, qd_pin))
 
-    def potential_energy(self, q):
+    @_with_gravity
+    def potential_energy(self, q, *, gravity=-9.81):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
         return float(pin.computePotentialEnergy(self.model, self.data, q_pin))
 
-    def mechanical_energy(self, q, qd):
+    @_with_gravity
+    def mechanical_energy(self, q, qd, *, gravity=-9.81):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
@@ -775,7 +786,8 @@ class PinocchioModelAdapter:
     # Ixz<->Iyy). Identity on mass + first-moment.
     _PARAM_PERM = [0, 1, 2, 3, 4, 5, 7, 6, 8, 9]
 
-    def inverse_dynamics_regressor(self, q, qd, qdd, project_body_joint_names=None):
+    @_with_gravity
+    def inverse_dynamics_regressor(self, q, qd, qdd, project_body_joint_names=None, *, gravity=-9.81):
         """Joint-torque regressor in the PROJECT layout (nv x 10*NB), with the
         per-link 10-param blocks ordered to match the project body ids and the
         GRiD/URDF inertia-entry basis.
@@ -843,7 +855,8 @@ class PinocchioModelAdapter:
             self._remap_param_blocks_to_project(y, project_body_joint_names).reshape(-1)
         )
 
-    def potential_energy_regressor(self, q, project_body_joint_names=None):
+    @_with_gravity
+    def potential_energy_regressor(self, q, project_body_joint_names=None, *, gravity=-9.81):
         """Potential-energy regressor (length 10*NB) with PE = y . pi, from
         pinocchio's `computePotentialEnergyRegressor`, remapped to the project
         body order + GRiD param basis when `project_body_joint_names` is given."""
@@ -860,7 +873,8 @@ class PinocchioModelAdapter:
             self._remap_param_blocks_to_project(y, project_body_joint_names).reshape(-1)
         )
 
-    def inverse_dynamics_gradient(self, q, qd, qdd, f_ext=None):
+    @_with_gravity
+    def inverse_dynamics_gradient(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
         import pinocchio as pin
 
         q_pin = self._to_pin_q(q)
@@ -907,10 +921,15 @@ class PinocchioModelAdapter:
             dtau_dv = normalize_matrix(np.array(self.data.dtau_dv, dtype=np.float64, copy=True))
         return (dtau_dq, dtau_dv)
 
-    def idsva_so_body_frame(self, q, qd, qdd):
-        """Return (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq) from Pinocchio's
+    def idsva_so_body_frame(self, q, qd, qdd, *, gravity=-9.81, f_ext=None):
+        """Return (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq) from Pinocchio's
         C++ `ComputeRNEASecondOrderDerivatives`, in our nv-indexed Lie-tangent
         convention.
+
+        For a supplied link wrench or nondefault gravity, the load correction
+        to the configuration-configuration block is a finite difference of
+        Pinocchio’s first derivatives in the configuration tangent. The other
+        three blocks come directly from the native second-order calculation.
 
         Pinocchio's mixed tensor `d2tau_dqdv[i,j,k] = d2tau_i/(dq_j dv_k)` is
         transposed on axes (1,2) to match our `d2tau_dvdq[i,j,k] = d2tau_i/(dv_j dq_k)`.
@@ -961,9 +980,26 @@ class PinocchioModelAdapter:
             d2tau_dqd = self._reduce_pin_matrix_to_project(d2tau_dqd, axes_to_reduce=reduce_axes)
             d2tau_dvdq = self._reduce_pin_matrix_to_project(d2tau_dvdq, axes_to_reduce=reduce_axes)
             dM_dq = self._reduce_pin_matrix_to_project(dM_dq, axes_to_reduce=reduce_axes)
-        return (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq)
+        if gravity != -9.81 or f_ext is not None:
+            # The native SO call has no load overload. Only the qq block
+            # changes. Differentiate the load-dependent part of Pinocchio's
+            # analytic position Jacobian in its configuration tangent.
+            zero = np.zeros_like(qd)
+            def load_jacobian(position):
+                loaded, _ = self.inverse_dynamics_gradient(position, zero, zero, gravity=gravity, f_ext=f_ext)
+                baseline, _ = self.inverse_dynamics_gradient(position, zero, zero)
+                return loaded - baseline
 
-    def fdsva_so(self, q, qd, u):
+            h = 1e-4
+            for k, step in enumerate(h * np.eye(len(qd))):
+                def displaced(multiplier):
+                    return load_jacobian(self._pin_integrate(q, multiplier * step))
+                d2tau_dq[:, :, k] += (8 * (displaced(1) - displaced(-1))
+                                      - (displaced(2) - displaced(-2))) / (12 * h)
+        return (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq)
+
+    @_with_gravity
+    def fdsva_so(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Return (daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq) composed from
         Pinocchio's second-order RNEA + first-order Minv/ABA derivatives.
 
@@ -983,30 +1019,12 @@ class PinocchioModelAdapter:
         — only the source of each input shifts to the reduced model.
         """
         if self.mimic_info is not None and not self.mimic_info.is_empty():
-            qdd = self.aba(q, qd, u)
+            qdd = self.aba(q, qd, u, gravity=gravity, f_ext=f_ext)
             qdd = np.asarray(qdd, dtype=np.float64)
-            d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.idsva_so_body_frame(q, qd, qdd)
+            id_blocks = self.idsva_so_body_frame(q, qd, qdd, gravity=gravity, f_ext=f_ext)
             Minv = self.minv(q)
-            fd_dq, fd_dqd = self.forward_dynamics_gradient(q, qd, u)
-            daba_dqdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                d2tau_dq
-                + np.einsum("ilk,lj->ijk", dM_dq, fd_dq)
-                + np.einsum("ilk,lj->ikj", dM_dq, fd_dq),
-            )
-            daba_dvdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                d2tau_dvdq + np.einsum("ilk,lj->ijk", dM_dq, fd_dqd),
-            )
-            daba_dvdv = -np.einsum("il,ljk->ijk", Minv, d2tau_dqd)
-            daba_dtdq = -np.einsum(
-                "il,ljk->ijk",
-                Minv,
-                np.einsum("ilk,lj->ijk", dM_dq, Minv),
-            )
-            return daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq
+            fd_gradient = self.forward_dynamics_gradient(q, qd, u, gravity=gravity, f_ext=f_ext)
+            return compose_fd_hessian(Minv, id_blocks, fd_gradient)
 
         import pinocchio as pin
 
@@ -1019,32 +1037,15 @@ class PinocchioModelAdapter:
         qd_arr = np.asarray(qd, dtype=np.float64)
         u_arr = np.asarray(u, dtype=np.float64)
         # Pinocchio ABA gives qdd and fills first-order derivatives.
-        qdd = np.asarray(pin.aba(self.model, self.data, q_pin, qd_arr, u_arr), dtype=np.float64)
-        d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq = self.idsva_so_body_frame(q, qd, qdd)
+        qdd = self.aba(q, qd_arr, u_arr, gravity=gravity, f_ext=f_ext)
+        id_blocks = self.idsva_so_body_frame(q, qd, qdd, gravity=gravity, f_ext=f_ext)
         pin.computeMinverse(self.model, self.data, q_pin)
         Minv = normalize_matrix(np.array(self.data.Minv, dtype=np.float64, copy=True))
-        fd_dq, fd_dqd = self.forward_dynamics_gradient(q, qd, u)
-        daba_dqdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            d2tau_dq
-            + np.einsum("ilk,lj->ijk", dM_dq, fd_dq)
-            + np.einsum("ilk,lj->ikj", dM_dq, fd_dq),
-        )
-        daba_dvdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            d2tau_dvdq + np.einsum("ilk,lj->ijk", dM_dq, fd_dqd),
-        )
-        daba_dvdv = -np.einsum("il,ljk->ijk", Minv, d2tau_dqd)
-        daba_dtdq = -np.einsum(
-            "il,ljk->ijk",
-            Minv,
-            np.einsum("ilk,lj->ijk", dM_dq, Minv),
-        )
-        return daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq
+        fd_gradient = self.forward_dynamics_gradient(q, qd, u, gravity=gravity, f_ext=f_ext)
+        return compose_fd_hessian(Minv, id_blocks, fd_gradient)
 
-    def forward_dynamics_gradient(self, q, qd, u):
+    @_with_gravity
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         import pinocchio as pin
 
         # Mimic: pin.computeABADerivatives' per-body recursion doesn't commute
@@ -1052,15 +1053,19 @@ class PinocchioModelAdapter:
         # Use the implicit-fn identity instead: dqdd/dq = -M^{-1} drnea/dq, all
         # three components are already mimic-aware.
         if self.mimic_info is not None and not self.mimic_info.is_empty():
-            qdd = self.forward_dynamics(q, qd, u)
+            qdd = self.forward_dynamics(q, qd, u, gravity=gravity, f_ext=f_ext)
             minv = self.minv(q)
-            dc_dq, dc_dqd = self.inverse_dynamics_gradient(q, qd, qdd)
+            dc_dq, dc_dqd = self.inverse_dynamics_gradient(q, qd, qdd, gravity=gravity, f_ext=f_ext)
             return (-minv @ dc_dq, -minv @ dc_dqd)
 
         q_pin = self._to_pin_q(q)
         qd_pin = self._expand_project_v_to_pin(np.asarray(qd, dtype=np.float64))
         u_pin = self._expand_project_v_to_pin(np.asarray(u, dtype=np.float64))
-        pin.computeABADerivatives(self.model, self.data, q_pin, qd_pin, u_pin)
+        fext = self._build_pin_fext(f_ext)
+        if fext is None:
+            pin.computeABADerivatives(self.model, self.data, q_pin, qd_pin, u_pin)
+        else:
+            pin.computeABADerivatives(self.model, self.data, q_pin, qd_pin, u_pin, fext)
         ddq_dq = reduce_pinocchio_q_jacobian_to_project(
             np.array(self.data.ddq_dq, dtype=np.float64, copy=True),
             self.base_mode,
@@ -1312,69 +1317,22 @@ class PinocchioModelAdapter:
             H[:, :, k] = (8.0 * d1 - d2) / (12.0 * h)
         return H
 
-    @staticmethod
-    def _butcher(integrator_type: str):
-        if integrator_type == "euler":
-            return [], [1.0]
-        if integrator_type in ("semi_implicit_euler", "constant_acceleration"):
-            return [], [1.0]
-        if integrator_type == "midpoint":
-            return [0.5], [0.0, 1.0]
-        if integrator_type == "trapezoidal":
-            return [1.0], [0.5, 0.5]
-        if integrator_type == "rk4":
-            return [0.5, 0.5, 1.0], [1.0 / 6.0, 2.0 / 6.0, 2.0 / 6.0, 1.0 / 6.0]
-        raise ValueError(f"Unknown integrator_type: {integrator_type}")
-
-    def integrator(self, q, qd, u, dt, integrator_type: str = "euler"):
+    @_with_gravity
+    def integrator(self, q, qd, u, dt, integrator_type: str = "euler", *, gravity=-9.81, f_ext=None):
         """Pinocchio-backed integrator step. Uses `pin.integrate` for the
         Lie-group q update and `pin.aba` per stage for the qdd refinement.
         Output shape: nq + nv concatenated as [q_new, v_new]."""
-        c_list, b_list = self._butcher(integrator_type)
-        q = np.asarray(q, dtype=np.float64)
-        qd = np.asarray(qd, dtype=np.float64)
-        u = np.asarray(u, dtype=np.float64)
-        qdd1 = self.aba(q, qd, u)
-        if integrator_type == "euler":
-            q_new = self._pin_integrate(q, dt * qd)
-            v_new = qd + dt * qdd1
-            return np.concatenate([q_new, v_new])
-        if integrator_type == "semi_implicit_euler":
-            v_new = qd + dt * qdd1
-            q_new = self._pin_integrate(q, dt * v_new)
-            return np.concatenate([q_new, v_new])
-        if integrator_type == "constant_acceleration":
-            # Single-stage: v reads qdd Euler-style; q retracts the combined tangent
-            # dt*qd + 0.5*dt^2*qdd in ONE pin.integrate (SE(3) Lie retract for floating).
-            v_new = qd + dt * qdd1
-            q_new = self._pin_integrate(q, dt * qd + 0.5 * dt * dt * qdd1)
-            return np.concatenate([q_new, v_new])
-        N = len(b_list)
-        qdd_list = [qdd1]
-        qd_list = [qd]
-        prev_qdd = qdd1
-        for stage_idx in range(1, N):
-            c_prev = c_list[stage_idx - 1]
-            p_q = self._pin_integrate(q, c_prev * dt * qd_list[-1])
-            p_qd = qd + c_prev * dt * prev_qdd
-            stage_qdd = self.aba(p_q, p_qd, u)
-            qdd_list.append(stage_qdd)
-            qd_list.append(p_qd)
-            prev_qdd = stage_qdd
-        accel = sum(b * qdd for b, qdd in zip(b_list, qdd_list))
-        velocity = sum(b * v for b, v in zip(b_list, qd_list))
-        q_new = self._pin_integrate(q, dt * velocity)
-        v_new = qd + dt * accel
-        return np.concatenate([q_new, v_new])
+        return integrate_step(self._pin_integrate, self.aba, q, qd, u, dt, integrator_type, gravity=gravity, f_ext=f_ext)
 
-    def integrator_gradient(self, q, qd, u, dt, integrator_type: str = "euler"):
+    @_with_gravity
+    def integrator_gradient(self, q, qd, u, dt, integrator_type: str = "euler", *, gravity=-9.81, f_ext=None):
         """Pinocchio-backed integrator gradient [A|B] of shape (2*nv, 3*nv).
 
         Uses `pin.dIntegrate` for the q-side blocks and `pin.computeABADerivatives`
         for the qdd partials. The chain rule across multi-stage variants
         mirrors the form in `RBDReference.integrator_gradient`.
         """
-        c_list, b_list = self._butcher(integrator_type)
+        c_list, b_list = butcher(integrator_type)
         q = np.asarray(q, dtype=np.float64)
         qd = np.asarray(qd, dtype=np.float64)
         u = np.asarray(u, dtype=np.float64)
@@ -1383,7 +1341,7 @@ class PinocchioModelAdapter:
         Z_n = np.zeros((nv, nv))
 
         def fd_grad_at(pq, pqd):
-            J_qq, J_qv = self.forward_dynamics_gradient(pq, pqd, u)
+            J_qq, J_qv = self.forward_dynamics_gradient(pq, pqd, u, gravity=gravity, f_ext=f_ext)
             return np.asarray(J_qq, dtype=np.float64), np.asarray(J_qv, dtype=np.float64), self.minv(pq)
 
         def q_top_blocks(v_dt_arg):
@@ -1398,7 +1356,7 @@ class PinocchioModelAdapter:
             return np.vstack([top, bottom])
         if integrator_type == "semi_implicit_euler":
             J_qq, J_qv, Minv = fd_grad_at(q, qd)
-            v_new = qd + dt * self.aba(q, qd, u)
+            v_new = qd + dt * self.aba(q, qd, u, gravity=gravity, f_ext=f_ext)
             dInt_q, dInt_v = q_top_blocks(dt * v_new)
             dvdq = dt * J_qq
             dvdv = I_n + dt * J_qv
@@ -1415,7 +1373,7 @@ class PinocchioModelAdapter:
             # FD gradient by dt2h. dInt blocks are taken at w (SE(3) for floating). This
             # mirrors RBDReference.integrator_gradient via pin.dIntegrate -> independent oracle.
             J_qq, J_qv, Minv = fd_grad_at(q, qd)
-            qdd_t = self.aba(q, qd, u)
+            qdd_t = self.aba(q, qd, u, gravity=gravity, f_ext=f_ext)
             dt2h = 0.5 * dt * dt
             w = dt * qd + dt2h * qdd_t
             dInt_q, dInt_v = q_top_blocks(w)
@@ -1434,7 +1392,7 @@ class PinocchioModelAdapter:
         E_q = np.hstack([I_n, Z_n, Z_n])
         E_v = np.hstack([Z_n, I_n, Z_n])
         D_qd_list = [E_v]
-        qdd_list.append(self.aba(q, qd, u))
+        qdd_list.append(self.aba(q, qd, u, gravity=gravity, f_ext=f_ext))
         J_qq, J_qv, Minv = fd_grad_at(q, qd)
         D_qdd_list.append(np.hstack([J_qq, J_qv, Minv]))
         for stage_idx in range(1, N):
@@ -1443,7 +1401,7 @@ class PinocchioModelAdapter:
             v_dt_stage = c_prev * dt * qd_list[-1]
             p_q = self._pin_integrate(q, v_dt_stage)
             p_qd = qd + c_prev * dt * prev_qdd
-            qdd_list.append(self.aba(p_q, p_qd, u))
+            qdd_list.append(self.aba(p_q, p_qd, u, gravity=gravity, f_ext=f_ext))
             J_qq_i, J_qv_i, Minv_i = fd_grad_at(p_q, p_qd)
             dInt_q_stage, dInt_v_stage = q_top_blocks(v_dt_stage)
             dp_q_block = dInt_q_stage @ E_q + c_prev * dt * dInt_v_stage @ D_qd_list[-1]

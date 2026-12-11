@@ -24,6 +24,8 @@ force sweep run with a 6x10 right-hand side instead of a 6x1 force.
 
 import numpy as np
 
+from ._embedding import _embedded
+
 
 # The 10 basis spatial-inertia derivatives dI/dpi_k in GRiD [angular; linear]
 # 6x6 order, for pi = [m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz].
@@ -99,7 +101,8 @@ class _RegressorMixin:
             Y[:, k] = dI @ a + crf @ (dI @ v)
         return Y
 
-    def inverse_dynamics_regressor(self, q, qd, qdd, GRAVITY=-9.81):
+    @_embedded
+    def inverse_dynamics_regressor(self, q, qd, qdd, *, gravity=-9.81):
         """Joint-torque regressor Y (nv x 10*NB) with tau = Y . pi.
 
         Runs the RNEA forward sweep to get each link's (v_i, a_i), builds each
@@ -108,8 +111,6 @@ class _RegressorMixin:
         S^T projection onto each ancestor DOF). The link param blocks are
         ordered by body id (column block i = link i's 10 params).
         """
-        if getattr(self, '_embedding', None) is not None:
-            return self._embedding.inverse_dynamics_regressor(q, qd, qdd, GRAVITY)
         q = np.array(q, dtype=np.float64)
         qd = np.array(qd, dtype=np.float64)
         qdd = np.array(qdd, dtype=np.float64)
@@ -118,7 +119,7 @@ class _RegressorMixin:
         nv = self.robot.get_num_vel()
 
         # Forward pass: per-link spatial velocity v_i and acceleration a_i.
-        v, a, _f = self.inverse_dynamics_fpass(q, qd, qdd, GRAVITY)
+        v, a, _f = self.inverse_dynamics_fpass(q, qd, qdd, gravity=gravity)
 
         # Backward force sweep with a 6 x (10*NB) right-hand side per link.
         # `Fblk[i]` carries the spatial-force regressor (wrt EVERY link's param
@@ -178,7 +179,8 @@ class _RegressorMixin:
             dY[:, k] = dI @ da + crf_dv @ (dI @ v) + crf_v @ (dI @ dv)
         return dY
 
-    def inverse_dynamics_regressor_gradient(self, q, qd, qdd, GRAVITY=-9.81):
+    @_embedded
+    def inverse_dynamics_regressor_gradient(self, q, qd, qdd, *, gravity=-9.81):
         """State derivative of the joint-torque regressor (the du x pi cell).
 
         Returns (dY_dq, dY_dqd), each (nv, nv, 10*NB) with dY_dq[c] = the
@@ -203,8 +205,8 @@ class _RegressorMixin:
         nv = self.robot.get_num_vel()
         W = 10 * NB
 
-        v, a, _f = self.inverse_dynamics_fpass(q, qd, qdd, GRAVITY)
-        dv_dq, da_dq, _ = self.inverse_dynamics_gradient_fpass_dq(q, qd, v, a, GRAVITY)
+        v, a, _f = self.inverse_dynamics_fpass(q, qd, qdd, gravity=gravity)
+        dv_dq, da_dq, _ = self.inverse_dynamics_gradient_fpass_dq(q, qd, v, a, gravity=gravity)
         dv_dqd, da_dqd, _ = self.inverse_dynamics_gradient_fpass_dqd(q, qd, v)
 
         # Base blocks + their per-direction derivatives.
@@ -266,7 +268,7 @@ class _RegressorMixin:
         # Arrays already have shape (nv, nv, W), including nv == 0.
         return dY_dq, dY_dqd
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, GRAVITY=-9.81):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Forward-dynamics gradient w.r.t. the inertial params: ∂q̈/∂π.
 
         From `M(π)·q̈ + c(q,q̇,π) = u` with `u` fixed, differentiating in π gives
@@ -280,9 +282,9 @@ class _RegressorMixin:
         reuses the existing minv + regressor; no new factorization (mirrors the
         CUDA emit `forward_dynamics_parameter_gradient` = −Minv·Y). Result is nv x 10*NB.
         """
-        qdd = self.forward_dynamics(q, qd, u)
+        qdd = self.forward_dynamics(q, qd, u, f_ext=f_ext, gravity=gravity)
         Y = np.asarray(
-            self.inverse_dynamics_regressor(q, qd, qdd, GRAVITY=GRAVITY), dtype=np.float64
+            self.inverse_dynamics_regressor(q, qd, qdd, gravity=gravity), dtype=np.float64
         )
         Minv = np.asarray(self.minv(q), dtype=np.float64)
         return -(Minv @ Y)
@@ -314,14 +316,14 @@ class _RegressorMixin:
         result[list(slots), np.arange(len(slots))] = qdd[list(slots)]
         return result
 
-    def forward_dynamics_armature_gradient(self, q, qd, u, f_ext=None, GRAVITY=-9.81):
+    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         """Return -Minv_eff diag(qdd_actual) S, shape (nv, n_a).
 
         State, input torque, gravity and external loads are held fixed. Both the
         inverse mass and actual acceleration use this model's installed parameters.
         No derivative of a setter or higher derivative of this result is promised.
         """
-        bias, *_ = self.inverse_dynamics(q, qd, f_ext=f_ext, GRAVITY=GRAVITY)
+        bias, *_ = self.inverse_dynamics(q, qd, f_ext=f_ext, gravity=gravity)
         minv = np.asarray(self.minv(q))
         qdd = minv @ (np.asarray(u) - bias)
         slots = list(self.armature_slots)

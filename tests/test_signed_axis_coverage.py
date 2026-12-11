@@ -52,6 +52,6 @@ def test_signed_subspace_cross_products():
     assert np.any(ref.mxS(minus_z, v) != 0.0) and np.any(ref.mxS(plus_x, v) != 0.0)
     # the velocity-product term of a -Z joint is present in the reference inverse dynamics
     q = rng.standard_normal(4); qd = rng.standard_normal(4)
-    c_with = np.asarray(ref.inverse_dynamics(q, qd, np.zeros(4), GRAVITY=0.0)[0])
-    c_rest = np.asarray(ref.inverse_dynamics(q, np.zeros(4), np.zeros(4), GRAVITY=0.0)[0])
+    c_with = np.asarray(ref.inverse_dynamics(q, qd, np.zeros(4), gravity=0.0)[0])
+    c_rest = np.asarray(ref.inverse_dynamics(q, np.zeros(4), np.zeros(4), gravity=0.0)[0])
     assert np.max(np.abs(c_with - c_rest)) > 1e-6
