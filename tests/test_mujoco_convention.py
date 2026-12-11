@@ -11,7 +11,7 @@ Two layers:
 * **Direct MuJoCo cross-check (skipped if ``mujoco`` absent)** -- on a minimal
   hand-authored floating model that is the SAME system as a matched MJCF, GRiD's
   transformed mass matrix / inverse-dynamics / forward-dynamics must equal
-  ``mj_fullM`` / ``mj_inverse`` / ``mj_forward`` to ~1e-12.
+  ``mj_mulM`` / ``mj_inverse`` / ``mj_forward`` to ~1e-12.
 
 The value transforms were confirmed against real MuJoCo to machine precision; the
 gradients are then validated as the derivative of those (MuJoCo-matched) values.
@@ -782,9 +782,11 @@ def test_value_matches_real_mujoco(tmp_path):
     qd = rng.standard_normal(nv); qdd = rng.standard_normal(nv); u = rng.standard_normal(nv)
     R = mc.base_rotation(q_pin, L); q_mjx = mc.q_pin_to_mjx(q_pin, L)
 
-    # mass matrix vs mj_fullM
+    # Read every mass-matrix column through MuJoCo's public operator.
     d.qpos[:] = q_mjx; mujoco.mj_forward(m, d)
-    M_mj = np.zeros((nv, nv)); mujoco.mj_fullM(m, M_mj, d.qM)
+    M_mj = np.empty((nv, nv), order="F")  # each output column is contiguous
+    for j, unit in enumerate(np.eye(nv)):
+        mujoco.mj_mulM(m, d, M_mj[:, j], unit)
     M_grid = mc.mass_matrix_pin_to_mjx(np.asarray(ref.crba(q_pin)), R, L)
     assert np.abs(M_grid - M_mj).max() < 1e-9
 
