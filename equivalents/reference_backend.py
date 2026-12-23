@@ -1,15 +1,12 @@
 import contextlib
-import copy
 import io
 from dataclasses import dataclass
 from functools import wraps
 from typing import List
 
 import numpy as np
-from bs4 import BeautifulSoup
 
 from .. import RBDReference
-from URDFParser.Joint import Joint
 from URDFParser.Robot import Robot
 from URDFParser.URDFParser import URDFParser
 
@@ -339,26 +336,11 @@ def strict_parse_robot(
     urdf_path: str,
     floating_base: bool,
 ):
-    parser = URDFParser()
     output_capture = io.StringIO()
 
     try:
         with contextlib.redirect_stdout(output_capture):
-            Joint.floating_base = floating_base
-            with open(urdf_path, "r", encoding="utf-8") as urdf_file:
-                parser.soup = BeautifulSoup(urdf_file.read(), "xml").find("robot")
-            if parser.soup is None:
-                raise ValueError("URDF file did not contain a <robot> root element.")
-            parser.robot = Robot(
-                parser.soup["name"],
-                floating_base,
-                True,
-            )
-            parser.parse_links()
-            parser.parse_joints()
-            parser.renumber_linksJoints(using_quaternion=True, joint_ordering="pinocchio_order")
-            parser.print_joint_order()
-            robot = copy.deepcopy(parser.robot)
+            robot = URDFParser().parse(urdf_path, floating_base=floating_base)
     except Exception as exc:
         raise ProjectParseError(str(exc)) from exc
 
